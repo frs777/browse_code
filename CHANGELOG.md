@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] - 2026-12-25
+### Reliability
+- Disabled watchdog-driven automatic sends after failed or uncertain prompt injection. The watchdog now only notifies; an unsent system message remains for manual review.
+- Added a one-shot corrective prompt when Gemini receives the same human execution request twice and produces the same plain-text answer without a new Browse Code tool call.
+- Added per-execution request IDs, response correlation checks, and a bounded process-local replay cache. Reusing the same request ID cannot execute the same tool twice; an identical command with a new request ID remains a new execution.
+- Preserved FastAPI HTTP error status codes from workspace/path validation instead of converting expected client errors into HTTP 500 responses.
+- Updated the system prompt to require a fresh execution for every repeated test request and prohibit claiming execution without a matching result and request ID.
+
+### Tests
+- Added regression coverage for watchdog notification-only behavior, repeated execution-answer detection, request/response correlation, request replay protection, request-ID reuse conflicts, and HTTP exception classification.
+
 ## [v0.2.56] - 2026-07-19
 ### Performance
 - **Massive UI Optimization**: Completely eliminated browser freezing and lag during LLM generation. The extension now uses lightweight `innerHTML.length` caching to detect typing and only runs the heavy Shadow DOM recursive parser (`getDeepText`) *once* when generation completes.

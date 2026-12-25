@@ -7,7 +7,8 @@ const {
   isGeminiStopButton,
   classifyToolExecution,
   executeToolCalls,
-  createSendAttemptGuard
+  createPendingMessageObserver,
+  shouldNudgeRepeatedExecution
 } = require('../browse_code/extension_chrome/tool_protocol.js');
 
 test('does not complete while a generation stop control is visible', () => {
@@ -79,6 +80,30 @@ test('accepts a valid backend output as successful', () => {
   );
 });
 
+test('rejects a tool response correlated to a different request as unknown', () => {
+  assert.deepEqual(
+    classifyToolExecution({
+      httpOk: true,
+      httpStatus: 200,
+      requestId: 'request-current',
+      resultData: { status: 'succeeded', output: 'stale result', request_id: 'request-old' }
+    }),
+    { status: 'unknown', output: 'Response correlation mismatch: expected request-current, received request-old.' }
+  );
+});
+
+test('rejects a tool response without the expected request id as unknown', () => {
+  assert.deepEqual(
+    classifyToolExecution({
+      httpOk: true,
+      httpStatus: 200,
+      requestId: 'request-current',
+      resultData: { status: 'succeeded', output: 'unverified result' }
+    }),
+    { status: 'unknown', output: 'Response correlation mismatch: expected request-current, received no request id.' }
+  );
+});
+
 test('honors an explicit backend failure status even when output is not prefixed with Error', () => {
   assert.deepEqual(
     classifyToolExecution({ httpOk: true, httpStatus: 200, resultData: { status: 'failed', output: 'The requested operation was rejected.' } }),
@@ -145,40 +170,61 @@ test('marks a thrown request error unknown and does not dispatch later calls', a
 });
 
 
-test('prevents the watchdog from resending a message already dispatched by the queue', () => {
-  const guard = createSendAttemptGuard();
-  const message = '[System - Tool Execution: view_dir]\\nStatus: Success';
+test('watchdog only notifies once and never authorizes an automatic send after queue failure', () => {
+  const observer = createPendingMessageObserver();
+  const message = '[System - Error]: Prompt injection failed';
 
-  guard.markQueued(message);
-  assert.equal(guard.claimWatchdogSend(message, { queueBusy: false, generationActive: false }), false);
+  assert.equal(observer.shouldNotify(message, { queueBusy: false, generationActive: false }), true);
+  assert.equal(observer.shouldNotify(message, { queueBusy: false, generationActive: false }), false);
+  assert.equal(observer.shouldNotify(message, { queueBusy: true, generationActive: false }), false);
+  assert.equal(observer.shouldNotify('ordinary user text', { queueBusy: false, generationActive: false }), false);
 });
 
-test('does not let the watchdog compete with an active queue send', () => {
-  const guard = createSendAttemptGuard();
-  const message = '[System - Tool Execution: view_dir]\\nStatus: Success';
+test('notifies separately for a changed pending system message', () => {
+  const observer = createPendingMessageObserver();
 
-  assert.equal(guard.claimWatchdogSend(message, { queueBusy: true, generationActive: false }), false);
-  assert.equal(guard.claimWatchdogSend(message, { queueBusy: false, generationActive: true }), false);
+  assert.equal(observer.shouldNotify('[System - Error]: first', {}), true);
+  assert.equal(observer.shouldNotify('[System - Error]: second', {}), true);
 });
 
-test('allows watchdog recovery after the queue reports a failed send', () => {
-  const guard = createSendAttemptGuard();
-  const message = '[System - Tool Execution: view_dir]\\nStatus: Success';
-
-  guard.markQueued(message);
-  guard.reset(message);
-  assert.equal(guard.claimWatchdogSend(message, { queueBusy: false, generationActive: false }), true);
-  assert.equal(guard.claimWatchdogSend(message, { queueBusy: false, generationActive: false }), false);
+test('nudges the model when an identical execution request receives the identical answer without a tool call', () => {
+  assert.equal(shouldNudgeRepeatedExecution({
+    previousUserPrompt: 'Uruchom testy jednostkowe.',
+    currentUserPrompt: 'Uruchom testy jednostkowe.',
+    previousAssistantResponse: 'Testy zostały uruchomione i przeszły.',
+    currentAssistantResponse: 'Testy zostały uruchomione i przeszły.',
+    hasToolCall: false
+  }), true);
 });
 
-test('allows a new watchdog message after the previous input has cleared', () => {
-  const guard = createSendAttemptGuard();
-  const first = '[System - Tool Execution: view_dir]';
-  const second = '[System - Tool Execution: search_code]';
+test('does not nudge when the repeated request produced a new tool call', () => {
+  assert.equal(shouldNudgeRepeatedExecution({
+    previousUserPrompt: 'Uruchom testy jednostkowe.',
+    currentUserPrompt: 'Uruchom testy jednostkowe.',
+    previousAssistantResponse: '<tool=\'terminal_run\'>npm test</tool>',
+    currentAssistantResponse: '<tool=\'terminal_run\'>npm test</tool>',
+    hasToolCall: true
+  }), false);
+});
 
-  assert.equal(guard.claimWatchdogSend(first, { queueBusy: false, generationActive: false }), true);
-  guard.reset();
-  assert.equal(guard.claimWatchdogSend(second, { queueBusy: false, generationActive: false }), true);
+test('does not nudge for identical answers to non-execution questions', () => {
+  assert.equal(shouldNudgeRepeatedExecution({
+    previousUserPrompt: 'Co to jest HTTP?',
+    currentUserPrompt: 'Co to jest HTTP?',
+    previousAssistantResponse: 'Protokół komunikacyjny.',
+    currentAssistantResponse: 'Protokół komunikacyjny.',
+    hasToolCall: false
+  }), false);
+});
+
+test('does not nudge when the assistant response changed', () => {
+  assert.equal(shouldNudgeRepeatedExecution({
+    previousUserPrompt: 'Sprawdź działanie wyszukiwania.',
+    currentUserPrompt: 'Sprawdź działanie wyszukiwania.',
+    previousAssistantResponse: 'Wynik testu A.',
+    currentAssistantResponse: 'Wynik testu B.',
+    hasToolCall: false
+  }), false);
 });
 
 test('does not use execCommand fallback when Gemini accepted the paste event', () => {

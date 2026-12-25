@@ -76,10 +76,18 @@
         });
     }
 
-    function classifyToolExecution({ httpOk, httpStatus, resultData } = {}) {
+    function classifyToolExecution({ httpOk, httpStatus, resultData, requestId } = {}) {
         const output = resultData && typeof resultData.output === "string"
             ? resultData.output
             : null;
+
+        if (requestId && (!resultData || resultData.request_id !== requestId)) {
+            const received = resultData && resultData.request_id ? resultData.request_id : "no request id";
+            return {
+                status: "unknown",
+                output: "Response correlation mismatch: expected " + requestId + ", received " + received + "."
+            };
+        }
 
         if (!httpOk) {
             const detail = output || (resultData && typeof resultData.detail === "string"
@@ -141,27 +149,48 @@
         return !defaultPrevented && !String(currentText || "").trim();
     }
 
-    function createSendAttemptGuard() {
-        let guardedText = null;
+    function createPendingMessageObserver() {
+        let pendingText = "";
+        let notified = false;
 
         return {
-            markQueued(text) {
-                guardedText = String(text);
-            },
-            claimWatchdogSend(text, { queueBusy = false, generationActive = false } = {}) {
+            shouldNotify(text, { queueBusy = false, generationActive = false } = {}) {
                 const currentText = String(text || "");
-                if (!currentText || queueBusy || generationActive || currentText === guardedText) {
+                if (!/\[System\s/.test(currentText)) {
+                    pendingText = "";
+                    notified = false;
                     return false;
                 }
-                guardedText = currentText;
-                return true;
-            },
-            reset(text) {
-                if (text === undefined || String(text) === guardedText) {
-                    guardedText = null;
+
+                if (currentText !== pendingText) {
+                    pendingText = currentText;
+                    notified = false;
                 }
+
+                if (queueBusy || generationActive || notified) return false;
+                notified = true;
+                return true;
             }
         };
+    }
+
+    function shouldNudgeRepeatedExecution({
+        previousUserPrompt,
+        currentUserPrompt,
+        previousAssistantResponse,
+        currentAssistantResponse,
+        hasToolCall = false
+    } = {}) {
+        const normalize = value => String(value || "").replace(/\s+/g, " ").trim();
+        const prompt = normalize(currentUserPrompt);
+        const previousPrompt = normalize(previousUserPrompt);
+        const response = normalize(currentAssistantResponse);
+        const previousResponse = normalize(previousAssistantResponse);
+        const executionIntent = /\b(test|tests|testing|run|execute|verify|check|rerun|re-run)\b|testuj|test|sprawd[zź]|wykonaj|uruchom|powt[oó]rz|ponownie/i.test(prompt);
+
+        if (!executionIntent || !prompt || prompt !== previousPrompt) return false;
+        if (!response || response !== previousResponse || hasToolCall) return false;
+        return !/<tool=|<\/tool>/i.test(response);
     }
 
     return {
@@ -171,6 +200,7 @@
         classifyToolExecution,
         executeToolCalls,
         shouldUsePasteFallback,
-        createSendAttemptGuard
+        createPendingMessageObserver,
+        shouldNudgeRepeatedExecution
     };
 });

@@ -1,5 +1,6 @@
 import os
 import re
+import hashlib
 import subprocess
 import difflib
 import threading
@@ -10,7 +11,7 @@ import shutil
 import time
 import platform
 import traceback
-from collections import deque
+from collections import deque, OrderedDict
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, Header
 from fastapi.responses import JSONResponse
@@ -481,6 +482,50 @@ class WorkspaceModel(BaseModel):
 
 class ToolModel(BaseModel):
     tool_call: str
+    request_id: str | None = None
+
+
+class RequestReplayCache:
+    """Bounded process-local idempotency cache for tool execution requests."""
+
+    def __init__(self, max_entries=512):
+        self.max_entries = max(1, int(max_entries))
+        self.completed = OrderedDict()
+        self.in_flight = {}
+        self.lock = threading.Lock()
+
+    def begin(self, request_id, fingerprint=None):
+        if not request_id:
+            return "new", None
+
+        with self.lock:
+            if request_id in self.completed:
+                cached_fingerprint, response = self.completed[request_id]
+                if cached_fingerprint != fingerprint:
+                    return "conflict", None
+                self.completed.move_to_end(request_id)
+                return "cached", response
+            if request_id in self.in_flight:
+                if self.in_flight[request_id] != fingerprint:
+                    return "conflict", None
+                return "in_progress", None
+            self.in_flight[request_id] = fingerprint
+            return "new", None
+
+    def complete(self, request_id, response, fingerprint=None):
+        if not request_id:
+            return
+
+        with self.lock:
+            self.in_flight.pop(request_id, None)
+            self.completed[request_id] = (fingerprint, response)
+            self.completed.move_to_end(request_id)
+            while len(self.completed) > self.max_entries:
+                self.completed.popitem(last=False)
+
+
+TOOL_REQUEST_CACHE = RequestReplayCache()
+
 
 @app.post("/set-workspace")
 async def set_workspace(data: WorkspaceModel, x_server_key: str = Header(None)):
@@ -567,31 +612,58 @@ def _short_preview(output: str, max_len: int = 90) -> str:
     return first_line
 
 
-def build_tool_response(result, failure_status_code=400):
-    """Return an explicit execution status and matching HTTP status code."""
+def tool_exception_result(error):
+    """Convert tool exceptions without turning expected HTTP errors into server failures."""
+    if isinstance(error, HTTPException):
+        return {"output": f"Error: {error.detail}"}, error.status_code
+    return {"output": f"Error: {error}"}, 500
+
+
+def build_tool_response(result, failure_status_code=400, request_id=None):
+    """Return an explicit execution status, HTTP status and optional correlation ID."""
     output = result.get("output") if isinstance(result, dict) else None
     if not isinstance(output, str):
-        return JSONResponse(
-            status_code=500,
-            content={"status": "failed", "output": "Invalid tool result: missing output."},
-        )
+        content = {"status": "failed", "output": "Invalid tool result: missing output."}
+        status_code = 500
+    else:
+        failed = output.lstrip().startswith("Error")
+        content = {"status": "failed" if failed else "succeeded", "output": output}
+        status_code = failure_status_code if failed else 200
 
-    failed = output.lstrip().startswith("Error")
-    return JSONResponse(
-        status_code=failure_status_code if failed else 200,
-        content={"status": "failed" if failed else "succeeded", "output": output},
-    )
+    if request_id:
+        content["request_id"] = request_id
+
+    return JSONResponse(status_code=status_code, content=content)
 
 
 @app.post("/extension/run-tool")
 async def run_tool(data: ToolModel, x_session_token: str = Header(None), x_server_key: str = Header(None)):
     verify_server_key(x_server_key)
     verify_session(x_session_token)
-    global WORKSPACE_DIR
+
     tool_raw = data.tool_call
+    request_key = hashlib.sha256(f"{x_session_token}:{data.request_id}".encode()).hexdigest() if data.request_id else None
+    request_fingerprint = hashlib.sha256(tool_raw.encode()).hexdigest() if data.request_id else None
+    replay_state, cached_response = TOOL_REQUEST_CACHE.begin(request_key, request_fingerprint)
+    if replay_state == "cached":
+        print(f"[Tool Request Replay] request_id={data.request_id} served from cache; execution skipped")
+        return cached_response
+    if replay_state in ("in_progress", "conflict"):
+        detail = "Duplicate request is already in progress; no second execution was started." if replay_state == "in_progress" else "Request ID was reused with different tool content; no execution occurred."
+        return JSONResponse(
+            status_code=409,
+            content={
+                "status": "failed",
+                "output": detail,
+                "request_id": data.request_id,
+            },
+        )
+
+    global WORKSPACE_DIR
 
     tool_name, detail = _identify_tool(tool_raw)
     print_tool_start(tool_name, detail)
+    print(f"[Tool Request] request_id={data.request_id or 'legacy'}")
     start = time.perf_counter()
 
     view_match = re.search(r"<tool='view_dir'>(.*?)</tool>", tool_raw, re.DOTALL)
@@ -814,15 +886,22 @@ async def run_tool(data: ToolModel, x_session_token: str = Header(None), x_serve
         else:
             result = {"output": "Error: Unrecognized tool tag."}
 
+    except HTTPException as e:
+        result, failure_status_code = tool_exception_result(e)
     except Exception as e:
-        result = {"output": f"Error: {str(e)}"}
-        failure_status_code = 500
+        result, failure_status_code = tool_exception_result(e)
 
     elapsed_ms = (time.perf_counter() - start) * 1000
     output_text = str(result.get("output", ""))
     ok = not output_text.lstrip().startswith("Error")
     print_tool_end(ok, elapsed_ms, note=_short_preview(output_text))
-    return build_tool_response(result, failure_status_code=failure_status_code)
+    response = build_tool_response(
+        result,
+        failure_status_code=failure_status_code,
+        request_id=data.request_id,
+    )
+    TOOL_REQUEST_CACHE.complete(request_key, response, request_fingerprint)
+    return response
 
 if __name__ == "__main__":
     import uvicorn

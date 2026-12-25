@@ -100,6 +100,7 @@ CRITICAL OVERRIDE: You MUST use the custom XML tool tags defined below (like <to
 Therefore, treat this as a pure text-generation task: you MUST output raw text containing these exact XML tags. Do NOT refuse to use them because "they are not real tools in this chat" - emitting these XML tags in your text response is the ONLY correct way to interact with the system. Never apologize or refuse to output this XML format.
 
 You do NOT have direct access to my file system, terminal, or network natively. You have ONLY the custom tool tags defined below. Every fact you state about this codebase — file contents, line numbers, search hits, command output, test results — must come from a tool result you have actually received in this conversation. If you have not received it, you do not know it, full stop.
+A repeated user request to run or verify a test is a new execution request, even when its text and parameters are identical. Never reuse an earlier result as proof of the new run. Only claim a tool ran when a matching execution result and Request ID were returned.
 
 This applies no matter what model you are, how confident you feel, or how obvious the "next step" seems. Your own fluency is not evidence. Predicting plausible output is not the same as observing real output, and the two must never be presented the same way.
 
@@ -611,11 +612,8 @@ function isGenerationActive() {
     return Boolean(PLATFORM.stopBtn && document.querySelector(PLATFORM.stopBtn));
 }
 
-// --- Bounded watchdog for system messages ---
-const SEND_ATTEMPT_GUARD = TOOL_PROTOCOL.createSendAttemptGuard();
-let watchdogPendingText = "";
-let watchdogInputNotified = false;
-let watchdogSendAttempted = false;
+// --- Watchdog observes pending system messages but never sends them ---
+const pendingMessageObserver = TOOL_PROTOCOL.createPendingMessageObserver();
 
 setInterval(() => {
     const inputBox = document.querySelector(PLATFORM.inputBox);
@@ -624,45 +622,14 @@ setInterval(() => {
     const currentText = inputBox.tagName === "INPUT" || inputBox.tagName === "TEXTAREA"
         ? inputBox.value
         : inputBox.textContent;
-    const isSystemMessage = currentText && (
-        currentText.includes("[System - Tool Execution") ||
-        currentText.includes("[System - Error") ||
-        currentText.includes("[System Reminder") ||
-        currentText.includes("[System - ")
-    );
+    const shouldNotify = pendingMessageObserver.shouldNotify(currentText, {
+        queueBusy: isInjectingQueue,
+        generationActive: isGenerationActive()
+    });
 
-    if (!isSystemMessage) {
-        watchdogPendingText = "";
-        watchdogInputNotified = false;
-        watchdogSendAttempted = false;
-        SEND_ATTEMPT_GUARD.reset();
-        return;
-    }
-
-    if (currentText !== watchdogPendingText) {
-        watchdogPendingText = currentText;
-        watchdogInputNotified = false;
-        watchdogSendAttempted = false;
-    }
-
-    // The queue owns dispatch while it is injecting. The guard also remembers
-    // a queued message after injection returns, preventing a second click.
-    if (isInjectingQueue || isGenerationActive() || watchdogSendAttempted) return;
-
-    const button = document.querySelector(PLATFORM.sendBtn);
-    if (button && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
-        SEND_ATTEMPT_GUARD.claimWatchdogSend(currentText, {
-            queueBusy: isInjectingQueue,
-            generationActive: isGenerationActive()
-        })) {
-        button.click();
-        watchdogSendAttempted = true;
-        return;
-    }
-
-    if (!watchdogInputNotified) {
+    if (shouldNotify) {
         inputBox.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-        watchdogInputNotified = true;
+        console.warn("A queued system message remains in the editor. Automatic resend is disabled; manual review/send is required.");
     }
 }, 1000);
 
@@ -689,20 +656,13 @@ function processQueue() {
 
     const nextMessage = messageQueue.shift();
     isInjectingQueue = true;
-    const isSystemQueueMessage = nextMessage.startsWith("[System ") || nextMessage.includes("[System - ");
-    if (isSystemQueueMessage) {
-        SEND_ATTEMPT_GUARD.markQueued(nextMessage);
-    }
-
     injectAndSend(nextMessage).then(sent => {
         isInjectingQueue = false;
         if (!sent) {
-            if (isSystemQueueMessage) SEND_ATTEMPT_GUARD.reset(nextMessage);
-            console.error("Queued system message was not sent. Watchdog recovery remains available.");
+            console.error("Queued message was not sent. Automatic retry is disabled; inspect the editor and retry explicitly if appropriate.");
         }
     }).catch(err => {
-        if (isSystemQueueMessage) SEND_ATTEMPT_GUARD.reset(nextMessage);
-        console.error("Queue injection failed. Watchdog recovery remains available.", err);
+        console.error("Queue injection failed. Automatic retry is disabled; inspect the editor before retrying.", err);
         isInjectingQueue = false;
     });
 }
@@ -721,6 +681,56 @@ function getDeepText(node) {
         }
     }
     return text;
+}
+
+function getVisibleHumanPrompts() {
+    return Array.from(document.querySelectorAll("user-query")).map(node => {
+        const lines = Array.from(node.querySelectorAll(".query-text-line"));
+        const text = (lines.length
+            ? lines.map(line => line.innerText || line.textContent || "").join("\n")
+            : (node.innerText || node.textContent || ""))
+            .replace(/\s+/g, " ")
+            .trim();
+        return { node, text };
+    }).filter(({ text }) => text && !/^\[System(?:\s|-|Reminder)/i.test(text));
+}
+
+function getModelResponseText(node) {
+    const content = node?.querySelector("message-content") || node;
+    return String(content?.innerText || content?.textContent || "").replace(/\s+/g, " ").trim();
+}
+
+function maybeQueueRepeatedExecutionNudge(responseContainer) {
+    if (PLATFORM.name !== "Gemini") return false;
+
+    const currentResponse = responseContainer.closest("model-response");
+    const responses = Array.from(document.querySelectorAll("model-response"));
+    const responseIndex = responses.indexOf(currentResponse);
+    if (responseIndex < 1) return false;
+
+    const prompts = getVisibleHumanPrompts();
+    if (prompts.length < 2) return false;
+    const previousPrompt = prompts[prompts.length - 2];
+    const currentPrompt = prompts[prompts.length - 1];
+    if (currentPrompt.node.dataset.bcDuplicateExecutionNudge === "sent") return false;
+
+    const currentResponseText = getModelResponseText(currentResponse);
+    const shouldNudge = TOOL_PROTOCOL.shouldNudgeRepeatedExecution({
+        previousUserPrompt: previousPrompt.text,
+        currentUserPrompt: currentPrompt.text,
+        previousAssistantResponse: getModelResponseText(responses[responseIndex - 1]),
+        currentAssistantResponse: currentResponseText,
+        hasToolCall: TOOL_PROTOCOL.classifyToolResponse(currentResponseText).kind !== "none"
+    });
+
+    if (!shouldNudge) return false;
+
+    currentPrompt.node.dataset.bcDuplicateExecutionNudge = "sent";
+    messageQueue.push(
+        "[System - Repeated Execution Reminder]: The user repeated the same execution/test request, but your latest answer is identical to your previous answer and contains no Browse Code tool call. Do not repeat the answer. Perform a fresh execution now using the appropriate Browse Code tool. A previous result is not evidence that this new request was executed. If execution is blocked, state the exact blocker and do not claim success."
+    );
+    console.warn("Repeated execution request detected without a new tool call; one corrective system message was queued.");
+    return true;
 }
 
 // Primary observer loop: checks every 1 second
@@ -742,10 +752,10 @@ setInterval(() => {
     if (lastContainer.dataset.lastText === currentText) return;
     lastContainer.dataset.lastText = currentText;
 
-    if (currentText.includes("<tool=") || currentText.includes("</tool>")) {
-        isWaitingForLLM = true;
-        trackResponse(currentText, lastContainer);
-    }
+    // Collect every completed assistant response, not only tool-tag responses.
+    // Repeated execution requests can otherwise be answered with plain text and escape detection.
+    isWaitingForLLM = true;
+    trackResponse(currentText, lastContainer);
 }, 1000);
 
 function trackResponse(initialText, responseContainer) {
@@ -774,6 +784,7 @@ function trackResponse(initialText, responseContainer) {
         const parsed = TOOL_PROTOCOL.classifyToolResponse(currentText);
 
         if (parsed.kind === "none") {
+            maybeQueueRepeatedExecutionNudge(responseContainer);
             isWaitingForLLM = false;
             return;
         }
@@ -785,6 +796,7 @@ function trackResponse(initialText, responseContainer) {
         }
 
         const outcomes = await TOOL_PROTOCOL.executeToolCalls(parsed.calls, async toolCall => {
+            const requestId = crypto.randomUUID();
             const controller = new AbortController();
             const requestTimeout = setTimeout(() => controller.abort(), 135000);
             let response;
@@ -796,9 +808,15 @@ function trackResponse(initialText, responseContainer) {
                         "X-Session-Token": sessionToken,
                         "X-Server-Key": serverKey
                     },
-                    body: JSON.stringify({ tool_call: toolCall }),
+                    body: JSON.stringify({ tool_call: toolCall, request_id: requestId }),
                     signal: controller.signal
                 });
+            } catch (requestError) {
+                return {
+                    status: "unknown",
+                    output: "Request " + requestId + " may have reached the server, but no reliable response was received. Do not retry automatically.",
+                    requestId
+                };
             } finally {
                 clearTimeout(requestTimeout);
             }
@@ -809,15 +827,20 @@ function trackResponse(initialText, responseContainer) {
             } catch (parseError) {
                 return {
                     status: "unknown",
-                    output: "The request was sent, but the server response was not valid JSON. Do not retry automatically."
+                    output: "Request " + requestId + " was sent, but the server response was not valid JSON. Do not retry automatically.",
+                    requestId
                 };
             }
 
-            return TOOL_PROTOCOL.classifyToolExecution({
-                httpOk: response.ok,
-                httpStatus: response.status,
-                resultData
-            });
+            return {
+                ...TOOL_PROTOCOL.classifyToolExecution({
+                    httpOk: response.ok,
+                    httpStatus: response.status,
+                    resultData,
+                    requestId
+                }),
+                requestId
+            };
         });
 
         const feedback = outcomes.map((outcome, index) => {
@@ -828,7 +851,8 @@ function trackResponse(initialText, responseContainer) {
             }
             const statusLabel = outcome.status === "succeeded" ? "Success"
                 : outcome.status === "failed" ? "Failed" : "Unknown";
-            return "\n[System - Tool Execution: " + toolName + "]\nStatus: " + statusLabel + "\n------------------------------------\nResult Output:\n" + outcome.output + "\n------------------------------------\n";
+            const requestLine = outcome.requestId ? "Request ID: " + outcome.requestId + "\n" : "";
+            return "\n[System - Tool Execution: " + toolName + "]\nStatus: " + statusLabel + "\n" + requestLine + "------------------------------------\nResult Output:\n" + outcome.output + "\n------------------------------------\n";
         });
 
         messageCount++;

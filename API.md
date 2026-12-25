@@ -336,7 +336,7 @@ Pole `attachments` zawiera identyfikatory zwrócone przez upload API. Każdy ide
 
 ### 10.1.1 Upload pliku
 
-`POST /api/v1/uploads` — multipart/form-data, pole `file`, nagłówek `X-Server-Key`.
+`POST /api/v1/uploads` — surowe bajty pliku w body żądania; wymagane nagłówki `X-Server-Key`, `X-File-Name` (nazwa zakodowana procentowo w UTF-8) i `Content-Type`.
 
 Odpowiedź HTTP 201 zwraca `upload_id`, oryginalną nazwę, wykryty MIME, rozmiar, SHA-256 i czas wygaśnięcia. Nie ujawnia lokalnej ścieżki serwera.
 

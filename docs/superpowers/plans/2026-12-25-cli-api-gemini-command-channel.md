@@ -96,7 +96,7 @@ Przykład polecenia tekstowego:
 
 Przesłanie plików wejściowych odbywa się osobnym endpointem upload, aby nie kodować dużych plików jako base64 w JSON:
 
-- `POST /api/v1/uploads` — multipart/form-data; przyjmuje plik, waliduje rozmiar i typ, zapisuje go w kontrolowanym katalogu tymczasowym i zwraca `upload_id`, nazwę, MIME oraz rozmiar.
+- `POST /api/v1/uploads` — surowe bajty pliku w body; `X-File-Name` przenosi zakodowaną nazwę, a `Content-Type` deklarowany MIME. Backend waliduje rozmiar i zawartość, zapisuje plik tymczasowo i zwraca `upload_id` oraz metadane.
 - `POST /api/v1/commands` — polecenie może wskazywać jeden lub wiele wcześniej przesłanych `upload_id`.
 - Upload API wymaga lokalnego klucza serwera; pobranie bajtów przez rozszerzenie wymaga dodatkowo aktywnego tokenu sesji. Metadane uploadów są procesowe, a pliki mają ograniczoną retencję i prywatne uprawnienia systemowe.
 
@@ -205,7 +205,7 @@ CLI jest klientem HTTP tego samego API; nie implementuje osobnego transportu do 
 1. **Kontrakt i model zadania** — doprecyzować endpointy, pola, stany, limity i błędy; testy TDD.
 2. **Manager + protokół** — bez zmiany zachowania obecnego `/extension/run-tool`.
 3. **Kanał w istniejącym rozszerzeniu Chrome** — WebSocket, rejestracja wykonawcy i kierowanie zadań.
-4. **HTTP API i upload** — wdrożone: tworzenie zadań, upload multipart, walidacja MIME/rozmiaru, odczyt pliku przez autoryzowaną sesję i retencja.
+4. **HTTP API i upload** — wdrożone: tworzenie zadań, surowy upload HTTP bez zewnętrznego parsera multipart, walidacja MIME/rozmiaru, odczyt pliku przez autoryzowaną sesję i retencja.
 5. **CLI** — wdrożone: `BC send/status/wait/cancel`, `--file` i oczekiwanie na wynik.
 6. **Załączniki Gemini** — wdrożona obsługa przez input file w istniejącym UI; kod wymaga jeszcze E2E na aktywnej karcie, aby potwierdzić zachowanie obecnej wersji Gemini.
 7. **Grafika** — wdrożone: wykrywanie nowych obrazów po rozpoczęciu generowania, odróżnianie ich od obrazów wejściowych i istniejących, zapis w `agent-creations`, trwały indeks metadanych, Command ID/Request ID, `BC artifacts list/download`.

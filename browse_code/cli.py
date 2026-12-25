@@ -244,7 +244,7 @@ def api_request(method, path, payload=None, *, api_url=None, api_key=None, timeo
 
 
 def upload_file(file_path, *, api_url=None, api_key=None, timeout=60):
-    """Upload one local file using multipart/form-data."""
+    """Upload one local file as a bounded raw HTTP request body."""
     path = Path(file_path).expanduser()
     if not path.is_file():
         raise RuntimeError(f"Upload file does not exist or is not a regular file: {path}")
@@ -253,35 +253,15 @@ def upload_file(file_path, *, api_url=None, api_key=None, timeout=60):
 
     content = path.read_bytes()
     mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    boundary = "BCUpload" + uuid.uuid4().hex
-    ascii_stem = "".join(
-        character for character in path.stem
-        if 32 <= ord(character) < 127 and character not in {'"', "\\"}
-    ).strip(". ")
-    ascii_suffix = "".join(
-        character for character in path.suffix
-        if 32 <= ord(character) < 127 and character not in {'"', "\\"}
-    )
-    fallback_name = (ascii_stem or "upload") + ascii_suffix
-    disposition = (
-        f'Content-Disposition: form-data; name="file"; filename="{fallback_name}"; '
-        f"filename*=UTF-8''{quote(path.name)}\\r\\n"
-    )
-    body = (
-        f"--{boundary}\\r\\n".encode("ascii")
-        + disposition.encode("utf-8")
-        + f"Content-Type: {mime_type}\\r\\n\\r\\n".encode("ascii")
-        + content
-        + f"\\r\\n--{boundary}--\\r\\n".encode("ascii")
-    )
     base_url = (api_url or os.environ.get("BC_API_URL") or f"http://{HOST}:{PORT}").rstrip("/")
     request = Request(
         base_url + "/api/v1/uploads",
-        data=body,
+        data=content,
         headers={
             "X-Server-Key": load_server_key(api_key),
+            "X-File-Name": quote(path.name, safe=""),
             "Accept": "application/json",
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Type": mime_type,
         },
         method="POST",
     )

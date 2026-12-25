@@ -12,9 +12,10 @@ import time
 import platform
 import traceback
 from pathlib import Path
+from urllib.parse import unquote
 from collections import deque, OrderedDict
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request, Header, WebSocket, WebSocketDisconnect, UploadFile, File
+from fastapi import FastAPI, HTTPException, Request, Header, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -628,23 +629,28 @@ class CommandCreateModel(BaseModel):
 
 
 @app.post("/api/v1/uploads", status_code=201)
-async def upload_file(file: UploadFile = File(...), x_server_key: str = Header(None)):
+async def upload_file(
+    request: Request,
+    x_server_key: str = Header(None),
+    x_file_name: str = Header(None),
+):
     verify_server_key(x_server_key)
-    content = await file.read(UPLOAD_STORE.max_file_size + 1)
+    filename = unquote(x_file_name or "")
+    declared_mime = request.headers.get("content-type", "")
+    content = bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content) > UPLOAD_STORE.max_file_size:
+            raise HTTPException(status_code=413, detail="FILE_TOO_LARGE")
+
     try:
-        metadata = UPLOAD_STORE.save(
-            file.filename,
-            file.content_type,
-            content,
-        )
+        metadata = UPLOAD_STORE.save(filename, declared_mime, bytes(content))
     except ValueError as error:
         code = str(error)
         status = 413 if code == "FILE_TOO_LARGE" else 415 if code in {
             "UNSUPPORTED_FILE_TYPE", "INVALID_FILE_CONTENT", "MIME_MISMATCH"
         } else 400
         raise HTTPException(status_code=status, detail=code)
-    finally:
-        await file.close()
     return metadata
 
 

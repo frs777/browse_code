@@ -136,10 +136,9 @@ def test_upload_file_sends_multipart_body_and_server_key(monkeypatch, tmp_path):
     assert request.get_method() == "POST"
     assert request.full_url == "http://127.0.0.1:5505/api/v1/uploads"
     assert request.get_header("X-server-key") == "local-key"
-    assert "multipart/form-data" in request.get_header("Content-type")
-    assert "za%C5%BC%C3%B3%C5%82%C4%87.txt".encode() in request.data
-    assert b'filename="za.txt"' in request.data
-    assert "Zażółć".encode() in request.data
+    assert request.get_header("Content-type") == "text/plain"
+    assert request.get_header("X-file-name") == "za%C5%BC%C3%B3%C5%82%C4%87.txt"
+    assert request.data == "Zażółć".encode("utf-8")
     assert result["upload_id"] == "upload-1"
 
 

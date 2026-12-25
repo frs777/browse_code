@@ -17,6 +17,20 @@ def client(monkeypatch, tmp_path):
         yield test_client, manager
 
 
+def post_upload(test_client, headers, filename, content, mime_type):
+    from urllib.parse import quote
+
+    return test_client.post(
+        "/api/v1/uploads",
+        headers={
+            **headers,
+            "X-File-Name": quote(filename, safe=""),
+            "Content-Type": mime_type,
+        },
+        content=content,
+    )
+
+
 def test_create_command_requires_server_key(client):
     test_client, _ = client
 
@@ -212,21 +226,14 @@ def test_websocket_dispatches_command_and_records_completion(client):
 
 def test_upload_requires_server_key(client):
     test_client, _ = client
-    response = test_client.post(
-        "/api/v1/uploads",
-        files={"file": ("notes.txt", b"hello", "text/plain")},
-    )
+    response = post_upload(test_client, {}, "notes.txt", b"hello", "text/plain")
     assert response.status_code == 401
 
 
 def test_upload_and_download_require_server_and_session_auth(client):
     test_client, _ = client
     headers = {"X-Server-Key": server.SERVER_AUTH_KEY}
-    uploaded = test_client.post(
-        "/api/v1/uploads",
-        headers=headers,
-        files={"file": ("notes.txt", b"hello", "text/plain")},
-    )
+    uploaded = post_upload(test_client, headers, "notes.txt", b"hello", "text/plain")
 
     assert uploaded.status_code == 201
     metadata = uploaded.json()
@@ -258,11 +265,7 @@ def test_upload_and_download_require_server_and_session_auth(client):
 def test_create_command_resolves_upload_ids_to_safe_metadata(client):
     test_client, _ = client
     headers = {"X-Server-Key": server.SERVER_AUTH_KEY}
-    uploaded = test_client.post(
-        "/api/v1/uploads",
-        headers=headers,
-        files={"file": ("brief.txt", b"content", "text/plain")},
-    )
+    uploaded = post_upload(test_client, headers, "brief.txt", b"content", "text/plain")
     upload_id = uploaded.json()["upload_id"]
 
     created = test_client.post(
@@ -291,11 +294,7 @@ def test_create_command_rejects_unknown_upload_id(client):
 def test_create_command_rejects_duplicate_upload_ids(client):
     test_client, _ = client
     headers = {"X-Server-Key": server.SERVER_AUTH_KEY}
-    uploaded = test_client.post(
-        "/api/v1/uploads",
-        headers=headers,
-        files={"file": ("brief.txt", b"content", "text/plain")},
-    )
+    uploaded = post_upload(test_client, headers, "brief.txt", b"content", "text/plain")
     upload_id = uploaded.json()["upload_id"]
 
     response = test_client.post(
@@ -310,27 +309,21 @@ def test_upload_rejects_unsupported_and_mismatched_files(client):
     test_client, _ = client
     headers = {"X-Server-Key": server.SERVER_AUTH_KEY}
 
-    unsupported = test_client.post(
-        "/api/v1/uploads",
-        headers=headers,
-        files={"file": ("payload.exe", b"MZ", "application/octet-stream")},
-    )
+    unsupported = post_upload(test_client, headers, "payload.exe", b"MZ", "application/octet-stream")
     assert unsupported.status_code == 415
 
-    mismatch = test_client.post(
-        "/api/v1/uploads",
-        headers=headers,
-        files={"file": ("fake.png", b"not a png", "image/png")},
-    )
+    mismatch = post_upload(test_client, headers, "fake.png", b"not a png", "image/png")
     assert mismatch.status_code == 415
 
 
 def test_upload_rejects_file_over_limit(client):
     test_client, _ = client
-    response = test_client.post(
-        "/api/v1/uploads",
-        headers={"X-Server-Key": server.SERVER_AUTH_KEY},
-        files={"file": ("large.txt", b"12345" * 300, "text/plain")},
+    response = post_upload(
+        test_client,
+        {"X-Server-Key": server.SERVER_AUTH_KEY},
+        "large.txt",
+        b"12345" * 300,
+        "text/plain",
     )
     assert response.status_code == 413
 
@@ -500,3 +493,17 @@ def test_create_command_rejects_attachment_batch_over_total_size_limit(client, m
         json={"prompt": "Analyze both", "attachments": ["first", "second"]},
     )
     assert response.status_code == 413
+
+
+def test_upload_preserves_utf8_filename_without_multipart(client):
+    test_client, _ = client
+    uploaded = post_upload(
+        test_client,
+        {"X-Server-Key": server.SERVER_AUTH_KEY},
+        "zażółć.txt",
+        "Treść".encode("utf-8"),
+        "text/plain",
+    )
+
+    assert uploaded.status_code == 201
+    assert uploaded.json()["name"] == "zażółć.txt"

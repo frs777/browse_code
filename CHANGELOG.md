@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - Added per-command timeouts, one-extension connection enforcement, disconnect failure reporting, and artifact metadata correlation in the task lifecycle.
 - Connected the existing Chrome content script to the versioned command WebSocket; commands wait for Gemini to become idle, refuse to overwrite unsent user text, and report accepted, generating, completed, failed, and cancelled states.
 - Added the uppercase `BC` CLI entry point and `send/status/wait/cancel` commands as HTTP API clients. `BC send` waits for the task result by default; `--no-wait` returns the task ID.
+- Expanded `BC --help` with practical command examples and clear Gemini-only routing status; added the full CLI guide at `docs/BC-CLI.md` and linked it from the README.
 - Added authenticated raw-body upload for files up to 25 MiB, content-based MIME validation, private temporary storage, one-hour retention, and session-authenticated file delivery to the existing Chrome extension. No multipart parser dependency is required.
 - Added repeated `BC send --file PATH` options and Gemini UI attachment transfer with visible-preview confirmation; prompts are not sent when the attachment cannot be confirmed.
 - Added persistent generated-image artifact metadata, command/request correlation, authenticated artifact listing and download endpoints, and `BC artifacts list/download` commands.

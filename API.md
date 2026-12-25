@@ -1,8 +1,8 @@
 # Browse Code — API i interfejs CLI
 
-> Status dokumentu: opis istniejącej implementacji, audyt wstępny.
-> Zakres: `engine/browse_code/server.py`, `engine/browse_code/cli.py` oraz rozszerzenie Chrome.
-> Dokument nie opisuje jeszcze planowanego interfejsu do wysyłania zwykłych poleceń do aktywnego agenta.
+> Status dokumentu: opis wdrożonego kontraktu API/CLI i aktualnych ograniczeń.
+> Zakres: backend FastAPI, CLI `BC` oraz istniejące rozszerzenie Chrome.
+> Zdalny kanał poleceń działa obecnie z Gemini Web; rozszerzenie zawiera również adaptery innych domen, ale nie są one jeszcze podłączone do wspólnego kanału poleceń.
 
 ## 1. Architektura obecnego przepływu
 
@@ -18,7 +18,7 @@ Agent w karcie przeglądarki
                            └─ rozszerzenie wstrzykuje wynik do rozmowy
 ```
 
-Rozszerzenie Chrome inicjuje komunikację z backendem. Backend nie ma obecnie udokumentowanego mechanizmu samodzielnego wysłania nowego promptu do karty ani kolejki zadań, którą rozszerzenie cyklicznie pobiera.
+Poza wykonywaniem znaczników narzędziowych istnieje drugi przepływ: klient CLI/API tworzy zadanie HTTP, backend umieszcza je w kolejce, a aktywna karta Gemini odbiera polecenie przez WebSocket `/extension/ws`. Rozszerzenie wysyła prompt przez interfejs strony, obserwuje odpowiedź i raportuje wynik wraz z identyfikatorami zadania i żądania.
 
 ## 2. Serwer
 
@@ -276,18 +276,18 @@ Klucz API jest odczytywany z `~/.browse_code_key` lub zmiennej środowiskowej `B
 
 Powyższe punkty są obserwacjami kodu, nie stwierdzeniem, że wszystkie zostały już odtworzone w testach E2E.
 
-## 8. Wnioski dla funkcji wysyłania poleceń z CLI/API
+## 8. Model orkiestracji poleceń
 
-Najmniejsza brakująca funkcjonalność nie polega na kolejnym endpointzie wykonującym `tool_call`. Potrzebny jest przepływ zadania użytkownika:
+Wdrożony przepływ zadania użytkownika:
 
-1. CLI lub klient HTTP wysyła tekst polecenia do backendu.
-2. Backend zapisuje zadanie z identyfikatorem i statusem.
-3. Rozszerzenie Chrome pobiera zadanie albo otrzymuje je przez utrzymywane połączenie.
-4. Rozszerzenie wstawia tekst do aktywnej rozmowy Gemini i wysyła go.
-5. Obecny mechanizm wykrywa odpowiedź agenta i wykonuje znaczniki narzędzi.
-6. Wynik końcowy jest przypisywany do identyfikatora zadania i udostępniany klientowi CLI/API.
+1. CLI `BC` lub klient HTTP tworzy zadanie przez `POST /api/v1/commands`.
+2. Backend zapisuje zadanie w kolejce i nadaje mu Command ID oraz Request ID.
+3. Zarejestrowane rozszerzenie odbiera polecenie przez WebSocket `/extension/ws`.
+4. Rozszerzenie wstawia tekst i ewentualne załączniki do aktywnej rozmowy Gemini przez interfejs strony.
+5. Rozszerzenie obserwuje generowanie, zbiera tekst i artefakty oraz raportuje stan zadania.
+6. CLI/API odczytuje status i wynik; HTTP 202 oznacza przyjęcie do kolejki, a nie wykonanie.
 
-Mechanizm dostarczenia został wybrany i wdrożony po stronie backendu: WebSocket endpoint /extension/ws z rejestracją aktywnego rozszerzenia, wersjonowaniem protokołu, kolejką poleceń i korelacją po command_id. Istniejące rozszerzenie Chrome rejestruje się na tym kanale po inicjalizacji lub wznowieniu sesji. CLI `BC` udostępnia `send/status/wait/cancel` oraz upload plików jako klient HTTP. Pozostaje API artefaktów. HTTP 202 oznacza wyłącznie przyjęcie do kolejki — nie wykonanie.
+Obecna implementacja ma jeden globalny aktywny WebSocket i jest ograniczona do Gemini Web. Rozszerzenie obsługuje też inne domeny, ale jego kod połączenia WebSocket ma jawne warunki `hostname === 'gemini.google.com'`. Uogólnienie na kolejne platformy wymaga wykorzystania istniejącej listy obsługiwanych domen i rejestru adapterów, a po stronie backendu rejestru wielu aktywnych kart/agentów zamiast pojedynczego gniazda globalnego.
 
 ### Poza zakresem pierwszego etapu
 
@@ -405,6 +405,6 @@ Możliwe stany końcowe: `completed`, `failed`, `timeout`, `cancelled`. Nie każ
 - Jedna aktywna karta Gemini i jedno połączenie rozszerzenia.
 - Limit kolejki: 20 oczekujących zadań; historia jest ograniczona do 200 wpisów.
 - Timeout zadania domyślnie 240 sekund, dozwolony zakres 5–1800 sekund.
-- Backend kanału poleceń, klient WebSocket istniejącego rozszerzenia Chrome oraz CLI `BC send/status/wait/cancel` są zaimplementowane. Automatyczne połączenie następuje po inicjalizacji/wznowieniu sesji; tekst i załączniki są obsługiwane przez UI Gemini. Nie wykonano jeszcze testu E2E na żywej karcie po aktywacji zmian.
+- Backend kanału poleceń, klient WebSocket istniejącego rozszerzenia Chrome oraz CLI `BC send/status/wait/cancel` są zaimplementowane dla Gemini Web. Pozostałe domeny wymienione w manifeście i popupie nie mają jeszcze podłączonego routingu poleceń. Nie wykonano jeszcze testu E2E na żywej karcie po aktywacji zmian.
 - Uploady są procesowo rejestrowane; po restarcie ich identyfikatory wygasają. Pliki nie są usuwane z workspace, ponieważ są przechowywane w osobnym katalogu tymczasowym.
 - Wykrywanie obrazów po zakończeniu generowania, zapis w `agent-creations`, korelacja Command ID/Request ID, trwały indeks metadanych i komendy `BC artifacts list/download` są zaimplementowane. Nie wykonano jeszcze testu E2E generowania grafiki na aktywnej karcie.

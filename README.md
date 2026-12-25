@@ -105,7 +105,7 @@ BC artifacts list --task <task-id>
 BC artifacts download <artifact-id>
 ```
 
-`BC send` waits for the result by default. `--no-wait` returns the task ID immediately. `BC send --file` attaches existing documents or images to Gemini. A normal prompt such as `BC send "Generate an illustration of ..."` asks Gemini to create an image; detected output images are saved as task-linked artifacts. Use `BC artifacts list` and `BC artifacts download ID` to inspect and retrieve them. The command-line client uses the same local HTTP API as other clients; it does not create a second browser extension or a separate Gemini session.
+`BC send` waits for the result by default. `--no-wait` returns the task ID immediately. `BC send --file` attaches existing documents or images to Gemini. A normal prompt such as `BC send "Generate an illustration of ..."` asks Gemini to create an image; detected output images are saved as task-linked artifacts. Use `BC artifacts list` and `BC artifacts download ID` to inspect and retrieve them. The command-line client uses the same local HTTP API as other clients; it does not create a second browser extension or a separate Gemini session. See [the full BC CLI usage guide](docs/BC-CLI.md) and run `BC --help` for quick examples.
 
 ## Core Capabilities
 

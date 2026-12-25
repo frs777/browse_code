@@ -360,7 +360,28 @@ def download_artifact(
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="BC",
-        description="Browse Code command-line client and local server.",
+        description=(
+            "BC — Browse Code orchestration CLI. "
+            "The command group is currently enabled only for Gemini Web."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  BC send "Summarize the current conversation"
+  BC send --file ./report.pdf "Analyze this document"
+  BC send --file ./a.pdf --file ./b.txt "Compare these files"
+  BC send --no-wait "Start a long-running task"
+  BC status <task-id>
+  BC wait <task-id>
+  BC cancel <task-id>
+  BC artifacts list
+  BC artifacts download <artifact-id> --output ./result.png
+
+Full guide: docs/BC-CLI.md
+HTTP API reference: API.md
+
+Note: The extension supports several AI-chat domains, but the remote command
+channel is currently enabled only for Gemini Web. Multi-agent routing is tracked
+as a separate implementation task.""",
     )
     subparsers = parser.add_subparsers(dest="command")
 

@@ -203,3 +203,17 @@ def test_download_artifact_writes_binary_without_overwriting_existing_file(monke
             api_url="http://127.0.0.1:5505",
             output_path=target,
         )
+
+
+def test_top_level_help_explains_bc_tool_group_and_points_to_usage_guide(capsys):
+    parser = cli.build_parser()
+
+    with pytest.raises(SystemExit) as result:
+        parser.parse_args(["--help"])
+
+    assert result.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "BC send" in help_text
+    assert "BC artifacts download" in help_text
+    assert "docs/BC-CLI.md" in help_text
+    assert "currently enabled only for Gemini Web" in help_text

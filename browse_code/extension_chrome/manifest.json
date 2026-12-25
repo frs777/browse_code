@@ -34,7 +34,7 @@
         "*://*.claudemcpcontent.com/*",
         "*://*.huggingface.co/*"
       ],
-      "js": ["content.js"]
+      "js": ["tool_protocol.js", "content.js"]
     }
   ],
   "action": {

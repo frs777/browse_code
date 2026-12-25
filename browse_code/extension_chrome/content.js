@@ -1,3 +1,6 @@
+const TOOL_PROTOCOL = globalThis.BrowseCodeToolProtocol;
+if (!TOOL_PROTOCOL) throw new Error("Browse Code tool protocol failed to load.");
+
 const isFirefox = chrome.runtime.getURL('').startsWith('moz-extension://');
 
 async function localFetch(url, options = {}) {
@@ -43,9 +46,9 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
 if (hostname === 'gemini.google.com' || hostname.endsWith('.gemini.google.com')) {
     PLATFORM = {
         name: "Gemini",
-        inputBox: 'rich-textarea div[contenteditable="true"], div[role="textbox"][contenteditable="true"], .ql-editor, textarea, input',
-        sendBtn: 'button[aria-label="Send message"], button[aria-label="Send"], button[mattooltip="Send message"], button[mattooltip="Send"]',
-        stopBtn: 'button[aria-label="Stop generating"], button[aria-label="Stop"], button[mattooltip="Stop generating"], button[mattooltip="Stop"]',
+        inputBox: 'rich-textarea div.ql-editor[contenteditable="true"][role="textbox"]',
+        sendBtn: 'button[aria-label="Wyślij wiadomość"], button[aria-label="Send message"], button[aria-label="Send"], button[mattooltip="Send message"], button[mattooltip="Send"]',
+        stopBtn: 'button[aria-label="Zatrzymaj generowanie"], button[aria-label="Zatrzymaj"], button[aria-label="Stop generating"], button[aria-label="Stop"], button[mattooltip="Zatrzymaj generowanie"], button[mattooltip="Stop generating"], button[mattooltip="Stop"]',
         responseContainer: 'message-content, model-response, .model-response-text'
     };
 } else if (hostname === 'claude.ai' || hostname.endsWith('.claude.ai')) {
@@ -283,38 +286,57 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
 });
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    sendResponse({ status: "received" });
-    if (request.action === "INITIALIZE_AGENT" || request.action === "RESUME_AGENT") {
-        if (!serverKey) {
-            console.warn("No Server Key configured. Please add it in the extension popup.");
-            return;
-        }
-        localFetch(`${LOCAL_SERVER}/extension/init`, { 
-            method: 'POST',
-            headers: { 'X-Server-Key': serverKey }
-        })
-            .then(res => res.json())
-            .then(data => {
-                if (data.token) {
-                    sessionToken = data.token;
-                    sessionStorage.setItem('agentSessionToken', sessionToken);
-                    messageCount = 0;
-                    
-                    if (request.action === "INITIALIZE_AGENT") {
-                        startNewChat()
-                            .then(() => injectAndSend(SYSTEM_PROMPT))
-                            .catch(err => console.warn("Initialization sequence failed:", err));
-                    } else {
-                        console.log("Agent session resumed successfully!");
-                        messageQueue.push(`[System - Info]: Backend agent bridge resumed and listening. Ready to execute commands!`);
-                    }
-                }
-            })
-            .catch(err => console.warn("Failed to initialize session:", err));
+    if (request.action !== "INITIALIZE_AGENT" && request.action !== "RESUME_AGENT") {
+        return false;
     }
+
+    if (!serverKey) {
+        sendResponse({ status: "failed", error: "No Server Key configured. Add it in the extension popup." });
+        return false;
+    }
+
+    localFetch(LOCAL_SERVER + "/extension/init", {
+        method: "POST",
+        headers: { "X-Server-Key": serverKey }
+    })
+        .then(async response => {
+            let data;
+            try {
+                data = await response.json();
+            } catch (error) {
+                throw new Error("The local server returned an invalid initialization response.");
+            }
+
+            if (!response.ok) {
+                throw new Error(data.detail || ("Initialization failed with HTTP " + response.status));
+            }
+            if (!data || !data.token) {
+                throw new Error("The local server did not return a session token.");
+            }
+
+            sessionToken = data.token;
+            sessionStorage.setItem("agentSessionToken", sessionToken);
+            messageCount = 0;
+
+            if (request.action === "INITIALIZE_AGENT") {
+                await startNewChat();
+                const sent = await injectAndSend(SYSTEM_PROMPT);
+                if (!sent) {
+                    throw new Error("The initialization prompt could not be sent. Check the Gemini editor and send control.");
+                }
+            } else {
+                messageQueue.push("[System - Info]: Backend agent bridge resumed and listening. Ready to execute commands!");
+            }
+
+            sendResponse({ status: "ready" });
+        })
+        .catch(error => {
+            console.error("Agent initialization failed:", error);
+            sendResponse({ status: "failed", error: error.message || "Unknown initialization error" });
+        });
+
     return true;
 });
-
 // Listen for messages from iframes (e.g. Claude MCP sandbox)
 window.addEventListener('message', (event) => {
     if (event.data && event.data.type === 'AGENT_BRIDGE_IMAGE_SAVED') {
@@ -346,12 +368,28 @@ async function startNewChat() {
     }
 
     if (PLATFORM.name === "Gemini") {
-        const elements = document.querySelectorAll('span, div, a');
-        for (let el of elements) {
-            if (el.textContent.trim().toLowerCase() === 'new chat') {
-                el.closest('button, a, [role="button"]')?.click();
+        const elements = document.querySelectorAll('button, a, [role="button"]');
+        let newChatClicked = false;
+        for (const element of elements) {
+            const labels = [
+                element.getAttribute("aria-label"),
+                element.getAttribute("title"),
+                element.textContent
+            ];
+            const isNewChat = labels.some(label => {
+                if (typeof label !== "string") return false;
+                const normalized = label.trim().toLowerCase();
+                return normalized === "new chat" || normalized === "nowy czat";
+            });
+            if (isNewChat) {
+                element.click();
+                newChatClicked = true;
                 break;
             }
+        }
+
+        if (!newChatClicked && document.querySelectorAll(PLATFORM.responseContainer).length > 0) {
+            throw new Error("Gemini new-chat control was not found; initialization was stopped to avoid using the current conversation.");
         }
     } else if (PLATFORM.name === "Claude") {
         const newChatBtn = document.querySelector('a[href="/new"], a[href="/chat/new"]');
@@ -368,92 +406,155 @@ async function injectAndSend(promptText) {
     for (let i = 0; i < 30; i++) {
         inputBox = document.querySelector(PLATFORM.inputBox);
         if (inputBox) break;
-        await new Promise(r => setTimeout(r, 200));
+        await new Promise(resolve => setTimeout(resolve, 200));
     }
 
-    if (!inputBox) return;
+    if (!inputBox) return false;
     inputBox.focus();
 
-    if (inputBox.tagName === 'INPUT' || inputBox.tagName === 'TEXTAREA') {
+    if (inputBox.tagName === "INPUT" || inputBox.tagName === "TEXTAREA") {
         inputBox.value = promptText;
     } else {
         const dataTransfer = new DataTransfer();
-        dataTransfer.setData('text/plain', promptText);
-        const pasteEvent = new ClipboardEvent('paste', {
+        dataTransfer.setData("text/plain", promptText);
+        const pasteEvent = new ClipboardEvent("paste", {
             clipboardData: dataTransfer,
             bubbles: true,
             cancelable: true
         });
 
         inputBox.dispatchEvent(pasteEvent);
-
-        if (inputBox.textContent.trim() === "") {
-            document.execCommand('insertText', false, promptText);
+        // Let the platform's paste handler finish before deciding whether a fallback is needed.
+        await new Promise(resolve => setTimeout(resolve, 150));
+        if (TOOL_PROTOCOL.shouldUsePasteFallback({
+            defaultPrevented: pasteEvent.defaultPrevented,
+            currentText: inputBox.textContent
+        })) {
+            document.execCommand("insertText", false, promptText);
         }
     }
 
-    inputBox.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    inputBox.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    inputBox.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    inputBox.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    await new Promise(resolve => setTimeout(resolve, 200));
 
-    await new Promise(r => setTimeout(r, 200));
+    const normalizePromptText = value => String(value || "").replace(/\s+/g, " ").trim();
+    const enteredText = normalizePromptText(inputBox.innerText || inputBox.textContent);
+    if (!enteredText.includes(normalizePromptText(promptText))) {
+        console.error("Prompt injection was not confirmed in the Gemini editor; refusing to send a partial or empty message.");
+        return false;
+    }
 
     const trySend = () => {
-        const btn = document.querySelector(PLATFORM.sendBtn);
-        if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
-            btn.click();
+        const button = document.querySelector(PLATFORM.sendBtn);
+        if (button && !button.disabled && button.getAttribute("aria-disabled") !== "true") {
+            button.click();
             return true;
         }
         return false;
     };
 
-    if (!trySend()) {
-        inputBox.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
-        
-        // If the user switched tabs, React might suspend and the button stays disabled.
-        // Setup an aggressive retry loop that clicks it the moment they focus the tab and React wakes up.
-        // This will poll indefinitely until the text is cleared (sent) or the button is successfully clicked.
-        return new Promise((resolve) => {
-            const clickInterval = setInterval(() => {
-                const currentInput = document.querySelector(PLATFORM.inputBox) || inputBox;
-                const currentText = currentInput.tagName === 'INPUT' || currentInput.tagName === 'TEXTAREA' ? currentInput.value : currentInput.textContent;
-                
-                if (!currentText || currentText.length < promptText.length * 0.5) {
-                    clearInterval(clickInterval);
-                    resolve();
-                    return;
-                }
-                if (trySend()) {
-                    clearInterval(clickInterval);
-                    resolve();
-                }
-            }, 500);
-        });
+    if (trySend()) return true;
+
+    inputBox.dispatchEvent(new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "Enter",
+        code: "Enter"
+    }));
+
+    // Enter is the single fallback dispatch attempt. Do not click Send again here:
+    // the Enter event may already have submitted the message while the editor is clearing.
+    return new Promise(resolve => {
+        let attempts = 0;
+        const confirmInterval = setInterval(() => {
+            attempts++;
+            const currentInput = document.querySelector(PLATFORM.inputBox) || inputBox;
+            const currentText = currentInput.tagName === "INPUT" || currentInput.tagName === "TEXTAREA"
+                ? currentInput.value
+                : currentInput.textContent;
+
+            if (!currentText || currentText.length < promptText.length * 0.5 || isGenerationActive()) {
+                clearInterval(confirmInterval);
+                resolve(true);
+                return;
+            }
+
+            if (attempts >= 40) {
+                clearInterval(confirmInterval);
+                resolve(false);
+            }
+        }, 500);
+    });
+}
+function isGenerationActive() {
+    if (PLATFORM.name === "Gemini") {
+        return Array.from(document.querySelectorAll("button")).some(button =>
+            TOOL_PROTOCOL.isGeminiStopButton({
+                ariaLabel: button.getAttribute("aria-label"),
+                matTooltip: button.getAttribute("mattooltip"),
+                title: button.getAttribute("title"),
+                textContent: button.textContent,
+                innerText: button.innerText
+            })
+        );
     }
+
+    return Boolean(PLATFORM.stopBtn && document.querySelector(PLATFORM.stopBtn));
 }
 
-// --- NEW: Global Watchdog to ensure System Messages are sent ---
+// --- Bounded watchdog for system messages ---
+const SEND_ATTEMPT_GUARD = TOOL_PROTOCOL.createSendAttemptGuard();
+let watchdogPendingText = "";
+let watchdogInputNotified = false;
+let watchdogSendAttempted = false;
+
 setInterval(() => {
     const inputBox = document.querySelector(PLATFORM.inputBox);
     if (!inputBox) return;
-    const currentText = inputBox.tagName === 'INPUT' || inputBox.tagName === 'TEXTAREA' ? inputBox.value : inputBox.textContent;
-    
-    // Check if it's a system message
-    if (currentText && (currentText.includes('[System - Tool Execution') || currentText.includes('[System - Error') || currentText.includes('[System Reminder') || currentText.includes('[System - '))) {
-        
-        // Check if LLM is generating
-        if (PLATFORM.stopBtn && document.querySelector(PLATFORM.stopBtn)) {
-            return; // Still generating, wait
-        }
-        
-        const btn = document.querySelector(PLATFORM.sendBtn);
-        if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
-            console.log("Watchdog: Forcing send for stuck system message...");
-            btn.click();
-        } else {
-            // Force React/Angular to detect the input and enable the button
-            inputBox.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-            inputBox.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
-        }
+
+    const currentText = inputBox.tagName === "INPUT" || inputBox.tagName === "TEXTAREA"
+        ? inputBox.value
+        : inputBox.textContent;
+    const isSystemMessage = currentText && (
+        currentText.includes("[System - Tool Execution") ||
+        currentText.includes("[System - Error") ||
+        currentText.includes("[System Reminder") ||
+        currentText.includes("[System - ")
+    );
+
+    if (!isSystemMessage) {
+        watchdogPendingText = "";
+        watchdogInputNotified = false;
+        watchdogSendAttempted = false;
+        SEND_ATTEMPT_GUARD.reset();
+        return;
+    }
+
+    if (currentText !== watchdogPendingText) {
+        watchdogPendingText = currentText;
+        watchdogInputNotified = false;
+        watchdogSendAttempted = false;
+    }
+
+    // The queue owns dispatch while it is injecting. The guard also remembers
+    // a queued message after injection returns, preventing a second click.
+    if (isInjectingQueue || isGenerationActive() || watchdogSendAttempted) return;
+
+    const button = document.querySelector(PLATFORM.sendBtn);
+    if (button && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
+        SEND_ATTEMPT_GUARD.claimWatchdogSend(currentText, {
+            queueBusy: isInjectingQueue,
+            generationActive: isGenerationActive()
+        })) {
+        button.click();
+        watchdogSendAttempted = true;
+        return;
+    }
+
+    if (!watchdogInputNotified) {
+        inputBox.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        watchdogInputNotified = true;
     }
 }, 1000);
 
@@ -475,19 +576,25 @@ function processQueue() {
     const userText = inputBox.tagName === 'INPUT' || inputBox.tagName === 'TEXTAREA' ? inputBox.value : inputBox.textContent;
     if (userText && userText.trim() !== "") return;
 
-    // Do not inject if the LLM is currently generating (Stop button is visible)
-    if (PLATFORM.stopBtn) {
-        const stopButton = document.querySelector(PLATFORM.stopBtn);
-        if (stopButton) return;
-    }
+    // Do not inject while the model is still generating.
+    if (isGenerationActive()) return;
 
     const nextMessage = messageQueue.shift();
     isInjectingQueue = true;
-    
-    injectAndSend(nextMessage).then(() => {
+    const isSystemQueueMessage = nextMessage.startsWith("[System ") || nextMessage.includes("[System - ");
+    if (isSystemQueueMessage) {
+        SEND_ATTEMPT_GUARD.markQueued(nextMessage);
+    }
+
+    injectAndSend(nextMessage).then(sent => {
         isInjectingQueue = false;
-    }).catch((err) => {
-        console.error("Queue injection failed", err);
+        if (!sent) {
+            if (isSystemQueueMessage) SEND_ATTEMPT_GUARD.reset(nextMessage);
+            console.error("Queued system message was not sent. Watchdog recovery remains available.");
+        }
+    }).catch(err => {
+        if (isSystemQueueMessage) SEND_ATTEMPT_GUARD.reset(nextMessage);
+        console.error("Queue injection failed. Watchdog recovery remains available.", err);
         isInjectingQueue = false;
     });
 }
@@ -522,96 +629,133 @@ setInterval(() => {
     const lastContainer = containers[containers.length - 1];
     if (lastContainer.hasAttribute('data-agent-processed')) return;
 
-    const currentLength = lastContainer.innerHTML.length;
-    if (lastContainer.dataset.lastLength == currentLength) return;
-    lastContainer.dataset.lastLength = currentLength;
-
-    // Grab the very last message in the chat using getDeepText to pierce Shadow DOM (Gemini code blocks)
+    // Compare the actual response text, not its HTML length. Equal-length edits still matter.
     const currentText = getDeepText(lastContainer);
+    if (lastContainer.dataset.lastText === currentText) return;
+    lastContainer.dataset.lastText = currentText;
 
-    // If the LLM has generated a tool tag that we haven't processed yet, lock it in and wait for it to finish typing
     if (currentText.includes("<tool=") || currentText.includes("</tool>")) {
         isWaitingForLLM = true;
-        trackResponse(currentText);
+        trackResponse(currentText, lastContainer);
     }
 }, 1000);
 
-function trackResponse(initialText) {
-    let unchangedTicks = 0;
-    let previousLength = 0;
-
+function trackResponse(initialText, responseContainer) {
     if (trackInterval) clearInterval(trackInterval);
 
-    // Sub-loop: monitors text generation speed
-    trackInterval = setInterval(async () => {
-        const allContainers = document.querySelectorAll(PLATFORM.responseContainer);
-        const containers = Array.from(allContainers).filter(el => el.offsetWidth > 0 && el.offsetHeight > 0);
-        const lastContainer = containers.length > 0 ? containers[containers.length - 1] : null;
-        if (!lastContainer) return;
+    const collector = TOOL_PROTOCOL.createResponseCollector({
+        stableMs: 2500,
+        timeoutMs: 180000
+    });
+    let finalized = false;
 
-        // Check if the LLM is still typing
-        const isGenerating = PLATFORM.stopBtn && document.querySelector(PLATFORM.stopBtn);
-        
-        // Lightweight check for changes instead of recursive getDeepText
-        const currentLength = lastContainer.innerHTML.length;
-        
-        if (currentLength > previousLength) {
-            previousLength = currentLength;
-            unchangedTicks = 0;
-        } else {
-            unchangedTicks++;
+    const finishResponse = async (state) => {
+        if (finalized) return;
+        finalized = true;
+        clearInterval(trackInterval);
+        trackInterval = null;
+        responseContainer.setAttribute("data-agent-processed", "true");
+
+        if (state === "timed_out" || !responseContainer.isConnected) {
+            messageQueue.push("\n[System - Error]: Response collection timed out or the response disappeared. Tool execution status is UNKNOWN; no automatic retry was made.");
+            isWaitingForLLM = false;
+            return;
         }
 
-        // If Stop button disappeared OR text hasn't changed for 2.5 seconds (fallback)
-        if (!isGenerating || unchangedTicks > 4) {
-            clearInterval(trackInterval);
-            lastContainer.setAttribute('data-agent-processed', 'true');
-            isWaitingForLLM = false; // UNLOCK IMMEDIATELY to prevent deadlocks from long-running tools
-            
-            // Heavy DOM parsing happens ONLY ONCE when generation completes!
-            const currentText = getDeepText(lastContainer);
-            
-            const toolMatches = currentText.match(/<tool=[\s\S]*?<\/tool>/g);
-            if (toolMatches && toolMatches.length > 0) {
-                try {
-                    const toolPromises = toolMatches.map(async (toolCall) => {
-                        const response = await localFetch(`${LOCAL_SERVER}/extension/run-tool`, {
-                            method: 'POST',
-                            headers: { 
-                                'Content-Type': 'application/json',
-                                'X-Session-Token': sessionToken,
-                                'X-Server-Key': serverKey
-                            },
-                            body: JSON.stringify({ tool_call: toolCall })
-                        });
-                        const resultData = await response.json();
+        const currentText = getDeepText(responseContainer);
+        const parsed = TOOL_PROTOCOL.classifyToolResponse(currentText);
 
-                        const toolNameMatch = toolCall.match(/<tool='(.*?)'/);
-                        const toolName = toolNameMatch ? toolNameMatch[1] : 'unknown';
+        if (parsed.kind === "none") {
+            isWaitingForLLM = false;
+            return;
+        }
 
-                        return `\n[System - Tool Execution: ${toolName}]\nStatus: Success\n------------------------------------\nResult Output:\n${resultData.output}\n------------------------------------\n`;
-                    });
+        if (parsed.kind === "malformed") {
+            messageQueue.push("\n[System - Error]: Malformed or incomplete tool call. No tool from this response was executed. Please resend the complete tool call.");
+            isWaitingForLLM = false;
+            return;
+        }
 
-                    const results = await Promise.all(toolPromises);
-                    messageCount++;
-                    let reminder = "";
-                    if (injectN > 0 && messageCount % injectN === 0) {
-                        reminder = `[System Reminder (Context Refresh)]:\n${SYSTEM_PROMPT}\n\n`;
-                    }
-
-                    let combinedFeedback = reminder + results.join("") + "Instruction: Review the output above. If the task requires more steps, continue. If finished, summarize what was done.";
-
-                    messageQueue.push(combinedFeedback);
-                } catch (err) {
-                    messageQueue.push(`\n[System - Error]: Browse Code bridge is disconnected.`);
-                }
-            } else if (currentText.includes("<tool=")) {
-                messageQueue.push(`\n[System - Error]: Malformed tool call. You started a <tool=> tag but never closed it with </tool>. Please repeat your entire tool call using the correct format.`);
+        const outcomes = await TOOL_PROTOCOL.executeToolCalls(parsed.calls, async toolCall => {
+            const controller = new AbortController();
+            const requestTimeout = setTimeout(() => controller.abort(), 135000);
+            let response;
+            try {
+                response = await localFetch(LOCAL_SERVER + "/extension/run-tool", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-Session-Token": sessionToken,
+                        "X-Server-Key": serverKey
+                    },
+                    body: JSON.stringify({ tool_call: toolCall }),
+                    signal: controller.signal
+                });
+            } finally {
+                clearTimeout(requestTimeout);
             }
+
+            let resultData;
+            try {
+                resultData = await response.json();
+            } catch (parseError) {
+                return {
+                    status: "unknown",
+                    output: "The request was sent, but the server response was not valid JSON. Do not retry automatically."
+                };
+            }
+
+            return TOOL_PROTOCOL.classifyToolExecution({
+                httpOk: response.ok,
+                httpStatus: response.status,
+                resultData
+            });
+        });
+
+        const feedback = outcomes.map((outcome, index) => {
+            const toolNameMatch = parsed.calls[index].match(/<tool='(.*?)'/);
+            const toolName = toolNameMatch ? toolNameMatch[1] : "unknown";
+            if (outcome.status === "not_executed") {
+                return "\n[System - Tool Execution: Not dispatched]\nStatus: Not executed\n" + outcome.output + "\n";
+            }
+            const statusLabel = outcome.status === "succeeded" ? "Success"
+                : outcome.status === "failed" ? "Failed" : "Unknown";
+            return "\n[System - Tool Execution: " + toolName + "]\nStatus: " + statusLabel + "\n------------------------------------\nResult Output:\n" + outcome.output + "\n------------------------------------\n";
+        });
+
+        messageCount++;
+        let reminder = "";
+        if (injectN > 0 && messageCount % injectN === 0) {
+            reminder = "[System Reminder (Context Refresh)]:\n" + SYSTEM_PROMPT + "\n\n";
         }
+
+        messageQueue.push(
+            reminder + feedback.join("") +
+            "Instruction: Review the output above. If the task requires more steps, continue. If finished, summarize what was done."
+        );
+        isWaitingForLLM = false;
+    };
+
+    collector.update({
+        text: initialText,
+        isGenerating: isGenerationActive()
+    });
+
+    trackInterval = setInterval(() => {
+        if (!responseContainer.isConnected) {
+            finishResponse("timed_out");
+            return;
+        }
+
+        const currentText = getDeepText(responseContainer);
+        const state = collector.update({
+            text: currentText,
+            isGenerating: isGenerationActive()
+        });
+
+        if (state !== "collecting") finishResponse(state);
     }, 500);
 }
-
 function isAgentGenerated(element) {
     if (window !== window.top) return true; // In iframe (e.g. Claude MCP sandbox), everything is agent generated
     const inResponse = element.closest(PLATFORM.responseContainer);

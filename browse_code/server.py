@@ -13,6 +13,7 @@ import traceback
 from collections import deque
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, Header
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -566,6 +567,22 @@ def _short_preview(output: str, max_len: int = 90) -> str:
     return first_line
 
 
+def build_tool_response(result, failure_status_code=400):
+    """Return an explicit execution status and matching HTTP status code."""
+    output = result.get("output") if isinstance(result, dict) else None
+    if not isinstance(output, str):
+        return JSONResponse(
+            status_code=500,
+            content={"status": "failed", "output": "Invalid tool result: missing output."},
+        )
+
+    failed = output.lstrip().startswith("Error")
+    return JSONResponse(
+        status_code=failure_status_code if failed else 200,
+        content={"status": "failed" if failed else "succeeded", "output": output},
+    )
+
+
 @app.post("/extension/run-tool")
 async def run_tool(data: ToolModel, x_session_token: str = Header(None), x_server_key: str = Header(None)):
     verify_server_key(x_server_key)
@@ -589,6 +606,7 @@ async def run_tool(data: ToolModel, x_session_token: str = Header(None), x_serve
     term_kill_match = re.search(r"<tool='terminal_kill'\s+pid='(.*?)'></tool>", tool_raw, re.DOTALL)
     cron_match = re.search(r"<tool='cron_monitor'\s+pid='(.*?)'\s+delay='(\d+)'></tool>", tool_raw, re.DOTALL)
 
+    failure_status_code = 400
     try:
         if view_match:
             sub_dir = view_match.group(1).strip()
@@ -798,12 +816,13 @@ async def run_tool(data: ToolModel, x_session_token: str = Header(None), x_serve
 
     except Exception as e:
         result = {"output": f"Error: {str(e)}"}
+        failure_status_code = 500
 
     elapsed_ms = (time.perf_counter() - start) * 1000
     output_text = str(result.get("output", ""))
-    ok = not output_text.startswith("Error")
+    ok = not output_text.lstrip().startswith("Error")
     print_tool_end(ok, elapsed_ms, note=_short_preview(output_text))
-    return result
+    return build_tool_response(result, failure_status_code=failure_status_code)
 
 if __name__ == "__main__":
     import uvicorn

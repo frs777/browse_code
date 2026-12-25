@@ -53,12 +53,16 @@ document.addEventListener('DOMContentLoaded', () => {
             const validUrls = ['chatgpt.com', 'gemini.google.com', 'claude.ai', 'huggingface.co'];
             
             if (activeTab && validUrls.some(url => activeTab.url.includes(url))) {
-                chrome.tabs.sendMessage(activeTab.id, { action: action }, () => {
+                chrome.tabs.sendMessage(activeTab.id, { action: action }, (response) => {
                     if (chrome.runtime.lastError) {
                         btn.innerText = 'Error: Refresh Tab First!';
                         setTimeout(() => btn.innerText = defaultText, 3000);
+                    } else if (!response || response.status !== 'ready') {
+                        btn.innerText = response?.error || 'Agent initialization failed';
+                        setTimeout(() => btn.innerText = defaultText, 5000);
                     } else {
-                        btn.innerText = defaultText;
+                        btn.innerText = 'Bridge Ready';
+                        setTimeout(() => btn.innerText = defaultText, 3000);
                     }
                 });
             } else {

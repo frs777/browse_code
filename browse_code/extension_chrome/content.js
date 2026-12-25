@@ -70,10 +70,10 @@ if (hostname === 'gemini.google.com' || hostname.endsWith('.gemini.google.com'))
 } else {
     PLATFORM = {
         name: "ChatGPT",
-        inputBox: '#prompt-textarea',
-        sendBtn: '[data-testid="send-button"]',
-        stopBtn: 'button[aria-label="Stop generating"], button[aria-label="Stop"], [data-testid="stop-button"]',
-        responseContainer: '.markdown, .prose'
+        inputBox: '.ProseMirror[contenteditable="true"][role="textbox"], [data-composer-markdown][contenteditable="true"], #prompt-textarea',
+        sendBtn: 'button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="Wyślij"]',
+        stopBtn: 'button[aria-label*="Stop"], button[aria-label*="Zatrzymaj"], [data-testid="stop-button"]',
+        responseContainer: '[data-message-author-role="assistant"], [data-testid="conversation-turn"] [data-message-author-role="assistant"], .markdown, .prose'
     };
 }
 
@@ -402,6 +402,10 @@ async function startNewChat() {
 }
 
 async function injectAndSend(promptText) {
+    if (PLATFORM.name === "ChatGPT") {
+        return injectAndSendChatGPT(promptText);
+    }
+
     let inputBox = null;
     for (let i = 0; i < 30; i++) {
         inputBox = document.querySelector(PLATFORM.inputBox);
@@ -487,6 +491,110 @@ async function injectAndSend(promptText) {
         }, 500);
     });
 }
+
+async function injectAndSendChatGPT(promptText) {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const readText = element => {
+        if (!element) return "";
+        return element.tagName === "INPUT" || element.tagName === "TEXTAREA"
+            ? element.value
+            : (element.innerText || element.textContent || "");
+    };
+    const normalize = value => String(value || "").replace(/\s+/g, " " ).trim();
+    const expectedText = normalize(promptText);
+
+    let inputBox = null;
+    for (let attempt = 0; attempt < 50; attempt++) {
+        inputBox = document.querySelector(PLATFORM.inputBox);
+        if (inputBox) break;
+        await sleep(200);
+    }
+
+    if (!inputBox) {
+        console.error("ChatGPT prompt injection failed: composer was not found.");
+        return false;
+    }
+
+    inputBox.focus();
+
+    if (inputBox.tagName === "INPUT" || inputBox.tagName === "TEXTAREA") {
+        inputBox.value = promptText;
+    } else {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.setData("text/plain", promptText);
+        inputBox.dispatchEvent(new ClipboardEvent("paste", {
+            clipboardData: dataTransfer,
+            bubbles: true,
+            cancelable: true
+        }));
+
+        await sleep(150);
+        if (normalize(readText(inputBox)).length < expectedText.length * 0.9) {
+            inputBox.focus();
+            document.execCommand("selectAll", false, null);
+            document.execCommand("insertText", false, promptText);
+        }
+    }
+
+    inputBox.dispatchEvent(new InputEvent("input", {
+        bubbles: true,
+        composed: true,
+        inputType: "insertText",
+        data: promptText
+    }));
+    inputBox.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    await sleep(300);
+
+    const enteredText = normalize(readText(inputBox));
+    const expectedPrefix = expectedText.slice(0, Math.min(48, expectedText.length));
+    if (enteredText.length < expectedText.length * 0.9 || !enteredText.includes(expectedPrefix)) {
+        console.error("ChatGPT prompt injection failed: composer does not contain the complete prompt.");
+        return false;
+    }
+
+    const findSendButton = () => Array.from(document.querySelectorAll(PLATFORM.sendBtn)).find(button =>
+        button.getClientRects().length > 0 &&
+        !button.disabled &&
+        button.getAttribute("aria-disabled") !== "true"
+    );
+
+    let sendButton = null;
+    for (let attempt = 0; attempt < 20; attempt++) {
+        sendButton = findSendButton();
+        if (sendButton) break;
+        await sleep(200);
+    }
+
+    if (sendButton) {
+        sendButton.click();
+    } else {
+        inputBox.dispatchEvent(new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key: "Enter",
+            code: "Enter"
+        }));
+        inputBox.dispatchEvent(new KeyboardEvent("keyup", {
+            bubbles: true,
+            cancelable: true,
+            key: "Enter",
+            code: "Enter"
+        }));
+    }
+
+    for (let attempt = 0; attempt < 40; attempt++) {
+        await sleep(250);
+        const currentInput = document.querySelector(PLATFORM.inputBox) || inputBox;
+        const remainingText = normalize(readText(currentInput));
+        if (remainingText.length < expectedText.length * 0.5 || isGenerationActive()) {
+            return true;
+        }
+    }
+
+    console.error("ChatGPT prompt submission was not confirmed: composer still contains the prompt and generation did not start.");
+    return false;
+}
+
 function isGenerationActive() {
     if (PLATFORM.name === "Gemini") {
         return Array.from(document.querySelectorAll("button")).some(button =>

@@ -82,11 +82,40 @@
         };
     }
 
+    function findFileInput(inputs, file) {
+        const name = String(file && file.name || "");
+        const mimeType = String(file && file.mimeType || "").toLowerCase();
+        const extension = name.includes(".") ? "." + name.split(".").pop().toLowerCase() : "";
+        return Array.from(inputs || []).find(input => {
+            const accepted = String(input.accept || "")
+                .toLowerCase()
+                .split(",")
+                .map(item => item.trim())
+                .filter(Boolean);
+            if (accepted.includes("*/*")) return true;
+            if (extension && accepted.includes(extension)) return true;
+            if (mimeType && accepted.includes(mimeType)) return true;
+            if (mimeType.startsWith("image/") && accepted.includes("image/*")) return true;
+            if (mimeType.startsWith("video/") && accepted.includes("video/*")) return true;
+            return false;
+        }) || null;
+    }
+
+    function hasAttachmentEvidence({ filename, labels = [], previewCountDelta = 0, expectedCount = 1 }) {
+        const target = String(filename || "").toLowerCase();
+        if (target && labels.some(label => String(label || "").toLowerCase().includes(target))) {
+            return true;
+        }
+        return Number(previewCountDelta) >= Number(expectedCount);
+    }
+
     root.BrowseCodeCommandProtocol = {
         VERSION,
         createHello,
         parseServerMessage,
-        createEvent
+        createEvent,
+        findFileInput,
+        hasAttachmentEvidence
     };
 
     if (typeof module !== "undefined" && module.exports) {

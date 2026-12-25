@@ -1,13 +1,15 @@
 from browse_code import cli
 
 
-def test_send_parser_accepts_prompt_new_chat_timeout_and_no_wait():
+def test_send_parser_accepts_prompt_new_chat_timeout_no_wait_and_files():
     args = cli.build_parser().parse_args([
-        "send", "--new-chat", "--timeout", "90", "--no-wait", "Analyze", "this"
+        "send", "--file", "one.pdf", "--file", "two.txt",
+        "--new-chat", "--timeout", "90", "--no-wait", "Analyze", "this"
     ])
 
     assert args.command == "send"
     assert args.prompt == ["Analyze", "this"]
+    assert args.files == ["one.pdf", "two.txt"]
     assert args.new_chat is True
     assert args.timeout == 90
     assert args.no_wait is True
@@ -75,3 +77,65 @@ def test_wait_reports_task_failure(monkeypatch):
     )
 
     assert cli.wait_for_command("task-1", wait_timeout=1, interval=0.01) == 1
+
+
+def test_send_uploads_each_file_before_creating_command(monkeypatch):
+    uploaded = []
+    created = []
+
+    def fake_upload(path, **kwargs):
+        uploaded.append(path)
+        return {"upload_id": f"id-{len(uploaded)}", "name": path, "size": 1}
+
+    def fake_request(method, path, payload=None, **kwargs):
+        created.append(payload)
+        return {"id": "task-files", "request_id": "request-files", "status": "queued"}
+
+    monkeypatch.setattr(cli, "upload_file", fake_upload)
+    monkeypatch.setattr(cli, "api_request", fake_request)
+
+    result = cli.main([
+        "send", "--file", "first.pdf", "--file", "second.txt",
+        "--no-wait", "Compare", "these",
+    ])
+
+    assert result == 0
+    assert uploaded == ["first.pdf", "second.txt"]
+    assert created[0]["attachments"] == ["id-1", "id-2"]
+    assert created[0]["prompt"] == "Compare these"
+
+
+def test_upload_file_sends_multipart_body_and_server_key(monkeypatch, tmp_path):
+    file_path = tmp_path / "zażółć.txt"
+    file_path.write_bytes("Zażółć".encode("utf-8"))
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b'{"upload_id":"upload-1","name":"za\\u017c\\u00f3\\u0142\\u0107.txt","size":8}'
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setattr(cli, "load_server_key", lambda _key=None: "local-key")
+    monkeypatch.setattr(cli, "urlopen", fake_urlopen)
+
+    result = cli.upload_file(file_path, api_url="http://127.0.0.1:5505")
+
+    request = captured["request"]
+    assert request.get_method() == "POST"
+    assert request.full_url == "http://127.0.0.1:5505/api/v1/uploads"
+    assert request.get_header("X-server-key") == "local-key"
+    assert "multipart/form-data" in request.get_header("Content-type")
+    assert "za%C5%BC%C3%B3%C5%82%C4%87.txt".encode() in request.data
+    assert b'filename="za.txt"' in request.data
+    assert "Zażółć".encode() in request.data
+    assert result["upload_id"] == "upload-1"

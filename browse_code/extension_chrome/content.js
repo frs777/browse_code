@@ -517,6 +517,170 @@ async function waitForCommandIdle(commandId, timeoutMs) {
     return { ready: false, code: "GEMINI_BUSY_TIMEOUT", message: "Gemini did not become idle before the command timeout." };
 }
 
+function getGeminiAttachmentEvidence() {
+    const selectors = [
+        "mat-chip",
+        '[class*="attachment"]',
+        '[class*="file-preview"]',
+        '[data-test-id*="file"]',
+        '[data-testid*="file"]',
+        '[aria-label*="file"]',
+        '[aria-label*="plik"]'
+    ];
+    const nodes = Array.from(document.querySelectorAll(selectors.join(","))).filter(element => {
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    });
+    const labels = nodes.map(element => [
+        element.innerText,
+        element.textContent,
+        element.getAttribute("aria-label"),
+        element.getAttribute("title"),
+        element.getAttribute("alt")
+    ].filter(Boolean).join(" "));
+    if (document.body && document.body.innerText) labels.push(document.body.innerText);
+
+    const blobImages = Array.from(document.querySelectorAll('img[src^="blob:"], img[src^="data:"]'))
+        .filter(image => {
+            const rect = image.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+        });
+    return {
+        labels,
+        previewCount: nodes.length + blobImages.length
+    };
+}
+
+async function waitForGeminiAttachment(filename, baseline, timeoutMs = 30000, shouldAbort = () => false) {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+        if (shouldAbort()) return false;
+        const current = getGeminiAttachmentEvidence();
+        const newLabels = current.labels.filter(label =>
+            !baseline.labels.includes(label)
+        );
+        const filenameAlreadyVisible = baseline.labels.some(label =>
+            String(label).toLowerCase().includes(String(filename).toLowerCase())
+        );
+        const accepted = COMMAND_PROTOCOL.hasAttachmentEvidence({
+            filename,
+            labels: filenameAlreadyVisible ? [] : newLabels,
+            previewCountDelta: current.previewCount - baseline.previewCount,
+            expectedCount: 1
+        });
+        if (accepted) {
+            await new Promise(resolve => setTimeout(resolve, 750));
+            const stable = getGeminiAttachmentEvidence();
+            const stableLabels = stable.labels.filter(label =>
+                !baseline.labels.includes(label)
+            );
+            if (COMMAND_PROTOCOL.hasAttachmentEvidence({
+                filename,
+                labels: filenameAlreadyVisible ? [] : stableLabels,
+                previewCountDelta: stable.previewCount - baseline.previewCount,
+                expectedCount: 1
+            })) {
+                return true;
+            }
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    return false;
+}
+
+async function attachGeminiFiles(command, shouldAbort = () => false, signal = undefined) {
+    if (!Array.isArray(command.attachments) || command.attachments.length === 0) return;
+    if (!serverKey || !sessionToken) {
+        const error = new Error("The upload requires an active server key and Gemini session.");
+        error.code = "UPLOAD_AUTH_UNAVAILABLE";
+        throw error;
+    }
+
+    for (const attachment of command.attachments) {
+        if (shouldAbort()) {
+            const error = new Error("Command was cancelled during attachment transfer.");
+            error.code = "CANCELLED";
+            throw error;
+        }
+        if (!attachment || !attachment.upload_id || !attachment.name || !attachment.mime_type) {
+            const error = new Error("The command contains incomplete upload metadata.");
+            error.code = "INVALID_ATTACHMENT_METADATA";
+            throw error;
+        }
+
+        const url = LOCAL_SERVER + "/api/v1/uploads/" + encodeURIComponent(attachment.upload_id) + "/content";
+        const response = await fetch(url, {
+            method: "GET",
+            headers: {
+                "X-Server-Key": serverKey,
+                "X-Session-Token": sessionToken
+            },
+            signal
+        });
+        if (shouldAbort()) {
+            const error = new Error("Command was cancelled during attachment download.");
+            error.code = "CANCELLED";
+            throw error;
+        }
+        if (!response.ok) {
+            const error = new Error("Upload download failed with HTTP " + response.status + ".");
+            error.code = "UPLOAD_FETCH_FAILED";
+            throw error;
+        }
+
+        const blob = await response.blob();
+        if (attachment.size && blob.size !== attachment.size) {
+            const error = new Error("Downloaded upload size does not match the API metadata.");
+            error.code = "UPLOAD_SIZE_MISMATCH";
+            throw error;
+        }
+
+        const file = new File([blob], attachment.name, {
+            type: attachment.mime_type || blob.type || "application/octet-stream"
+        });
+        const input = COMMAND_PROTOCOL.findFileInput(
+            Array.from(document.querySelectorAll('input[type="file"]')),
+            { name: file.name, mimeType: file.type }
+        );
+        if (!input) {
+            const error = new Error("The current Gemini UI has no file input accepting " + file.name + ".");
+            error.code = "GEMINI_FILE_INPUT_NOT_FOUND";
+            throw error;
+        }
+
+        if (shouldAbort()) {
+            const error = new Error("Command was cancelled before the attachment was added to Gemini.");
+            error.code = "CANCELLED";
+            throw error;
+        }
+        const baseline = getGeminiAttachmentEvidence();
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        try {
+            input.files = transfer.files;
+        } catch (cause) {
+            const error = new Error("The Gemini file input rejected the selected file.");
+            error.code = "GEMINI_FILE_INPUT_REJECTED";
+            error.cause = cause;
+            throw error;
+        }
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+
+        const accepted = await waitForGeminiAttachment(file.name, baseline, 30000, shouldAbort);
+        if (shouldAbort()) {
+            const error = new Error("Command was cancelled while waiting for Gemini to accept the attachment.");
+            error.code = "CANCELLED";
+            throw error;
+        }
+        if (!accepted) {
+            const error = new Error("Gemini did not show a visible attachment preview for " + file.name + "; the prompt was not sent.");
+            error.code = "GEMINI_ATTACHMENT_NOT_CONFIRMED";
+            throw error;
+        }
+    }
+}
+
 async function handleExternalCommand(command) {
     if (PLATFORM.name !== "Gemini") {
         sendCommandEvent("event.command_failed", command.id, {
@@ -532,14 +696,6 @@ async function handleExternalCommand(command) {
         });
         return;
     }
-    if (command.attachments && command.attachments.length > 0) {
-        sendCommandEvent("event.command_failed", command.id, {
-            code: "ATTACHMENTS_NOT_READY",
-            message: "File attachments are not enabled in the Chrome extension yet."
-        });
-        return;
-    }
-
     pendingExternalCommand = { id: command.id, cancelled: false };
     const idle = await waitForCommandIdle(command.id, (command.timeout_seconds || 240) * 1000);
     if (!pendingExternalCommand || pendingExternalCommand.id !== command.id || pendingExternalCommand.cancelled) {
@@ -559,10 +715,20 @@ async function handleExternalCommand(command) {
 
         activeExternalCommand = {
             id: command.id,
-            requestId: command.request_id
+            requestId: command.request_id,
+            abortController: new AbortController()
         };
         pendingExternalCommand = null;
         sendCommandEvent("event.command_accepted", command.id);
+
+        if (command.attachments && command.attachments.length > 0) {
+            sendCommandEvent("event.attachment_upload_started", command.id);
+            await attachGeminiFiles(
+                command,
+                () => !activeExternalCommand || activeExternalCommand.id !== command.id,
+                activeExternalCommand.abortController.signal
+            );
+        }
 
         const sent = await injectAndSend(command.prompt, {
             shouldAbort: () => !activeExternalCommand || activeExternalCommand.id !== command.id
@@ -572,10 +738,15 @@ async function handleExternalCommand(command) {
         }
         sendCommandEvent("event.generation_started", command.id);
     } catch (error) {
-        sendCommandEvent("event.command_failed", command.id, {
-            code: "PROMPT_SEND_FAILED",
-            message: error.message || "Prompt could not be sent to Gemini."
-        });
+        const wasCancelled = error.code === "CANCELLED" ||
+            !activeExternalCommand ||
+            activeExternalCommand.id !== command.id;
+        if (!wasCancelled) {
+            sendCommandEvent("event.command_failed", command.id, {
+                code: error.code || "PROMPT_SEND_FAILED",
+                message: error.message || "Prompt or attachments could not be sent to Gemini."
+            });
+        }
         activeExternalCommand = null;
         pendingExternalCommand = null;
     }
@@ -588,6 +759,7 @@ function handleExternalCommandCancel(commandId) {
         return;
     }
     if (!activeExternalCommand || activeExternalCommand.id !== commandId) return;
+    if (activeExternalCommand.abortController) activeExternalCommand.abortController.abort();
     const stopButton = Array.from(document.querySelectorAll("button")).find(button =>
         TOOL_PROTOCOL.isGeminiStopButton({
             ariaLabel: button.getAttribute("aria-label"),

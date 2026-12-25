@@ -11,13 +11,15 @@ import shutil
 import time
 import platform
 import traceback
+from pathlib import Path
 from collections import deque, OrderedDict
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request, Header, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Request, Header, WebSocket, WebSocketDisconnect, UploadFile, File
+from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from .command_manager import CommandManager
+from .upload_store import UploadStore
 
 async def check_extension_connection():
     from pathlib import Path
@@ -530,6 +532,7 @@ TOOL_REQUEST_CACHE = RequestReplayCache()
 # Command channel state is process-local in the first release. A server restart
 # invalidates pending tasks and requires the extension to reconnect.
 COMMAND_MANAGER = CommandManager()
+UPLOAD_STORE = UploadStore(Path.home() / ".browse_code" / "uploads")
 COMMAND_PROTOCOL_VERSION = 1
 ACTIVE_COMMAND_SOCKET = None
 COMMAND_TIMEOUT_TASKS = {}
@@ -544,16 +547,62 @@ class CommandCreateModel(BaseModel):
     client_request_id: str | None = None
 
 
+@app.post("/api/v1/uploads", status_code=201)
+async def upload_file(file: UploadFile = File(...), x_server_key: str = Header(None)):
+    verify_server_key(x_server_key)
+    content = await file.read(UPLOAD_STORE.max_file_size + 1)
+    try:
+        metadata = UPLOAD_STORE.save(
+            file.filename,
+            file.content_type,
+            content,
+        )
+    except ValueError as error:
+        code = str(error)
+        status = 413 if code == "FILE_TOO_LARGE" else 415 if code in {
+            "UNSUPPORTED_FILE_TYPE", "INVALID_FILE_CONTENT", "MIME_MISMATCH"
+        } else 400
+        raise HTTPException(status_code=status, detail=code)
+    finally:
+        await file.close()
+    return metadata
+
+
+@app.get("/api/v1/uploads/{upload_id}/content")
+async def download_upload_content(
+    upload_id: str,
+    x_server_key: str = Header(None),
+    x_session_token: str = Header(None),
+):
+    verify_server_key(x_server_key)
+    verify_session(x_session_token)
+    metadata = UPLOAD_STORE.public_metadata(upload_id)
+    path = UPLOAD_STORE.get_path(upload_id)
+    if not metadata or path is None:
+        raise HTTPException(status_code=404, detail="UPLOAD_NOT_FOUND")
+    return FileResponse(
+        path,
+        media_type=metadata["mime_type"],
+        filename=metadata["name"],
+    )
+
+
 @app.post("/api/v1/commands", status_code=202)
 async def create_command(data: CommandCreateModel, x_server_key: str = Header(None)):
     verify_server_key(x_server_key)
-    if data.attachments:
-        raise HTTPException(status_code=501, detail="File uploads are not enabled yet.")
+    if len(set(data.attachments)) != len(data.attachments):
+        raise HTTPException(status_code=400, detail="DUPLICATE_ATTACHMENT")
+    attachment_records = []
+    for upload_id in data.attachments:
+        metadata = UPLOAD_STORE.public_metadata(upload_id)
+        if not metadata:
+            raise HTTPException(status_code=404, detail=f"UPLOAD_NOT_FOUND:{upload_id}")
+        attachment_records.append(metadata)
     try:
         task = await COMMAND_MANAGER.submit(
             prompt=data.prompt,
             kind=data.kind,
-            attachments=data.attachments,
+            attachments=attachment_records,
             new_chat=data.new_chat,
             timeout_seconds=data.timeout_seconds,
             client_request_id=data.client_request_id,
@@ -624,6 +673,10 @@ async def _expire_command(command_id: str, timeout_seconds: int):
 async def extension_command_socket(websocket: WebSocket):
     global ACTIVE_COMMAND_SOCKET
     await websocket.accept()
+    origin = websocket.headers.get("origin")
+    if origin != "https://gemini.google.com":
+        await websocket.close(code=4403, reason="Origin not allowed.")
+        return
     try:
         hello = await asyncio.wait_for(websocket.receive_json(), timeout=10)
     except Exception:

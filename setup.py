@@ -16,6 +16,7 @@ setup(
         "uvicorn",
         "pydantic",
         "rich",
+        "python-multipart",
     ],
     entry_points={
         "console_scripts": [

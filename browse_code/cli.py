@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import argparse
+import mimetypes
 import time
 import uuid
 import shutil
@@ -9,6 +10,7 @@ import platform
 import subprocess
 import webbrowser
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 from pathlib import Path
 
@@ -241,6 +243,67 @@ def api_request(method, path, payload=None, *, api_url=None, api_key=None, timeo
         raise RuntimeError("BC API returned a non-JSON response.") from error
 
 
+def upload_file(file_path, *, api_url=None, api_key=None, timeout=60):
+    """Upload one local file using multipart/form-data."""
+    path = Path(file_path).expanduser()
+    if not path.is_file():
+        raise RuntimeError(f"Upload file does not exist or is not a regular file: {path}")
+    if path.stat().st_size > 25 * 1024 * 1024:
+        raise RuntimeError(f"File exceeds the current 25 MiB upload limit: {path.name}")
+
+    content = path.read_bytes()
+    mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    boundary = "BCUpload" + uuid.uuid4().hex
+    ascii_stem = "".join(
+        character for character in path.stem
+        if 32 <= ord(character) < 127 and character not in {'"', "\\"}
+    ).strip(". ")
+    ascii_suffix = "".join(
+        character for character in path.suffix
+        if 32 <= ord(character) < 127 and character not in {'"', "\\"}
+    )
+    fallback_name = (ascii_stem or "upload") + ascii_suffix
+    disposition = (
+        f'Content-Disposition: form-data; name="file"; filename="{fallback_name}"; '
+        f"filename*=UTF-8''{quote(path.name)}\\r\\n"
+    )
+    body = (
+        f"--{boundary}\\r\\n".encode("ascii")
+        + disposition.encode("utf-8")
+        + f"Content-Type: {mime_type}\\r\\n\\r\\n".encode("ascii")
+        + content
+        + f"\\r\\n--{boundary}--\\r\\n".encode("ascii")
+    )
+    base_url = (api_url or os.environ.get("BC_API_URL") or f"http://{HOST}:{PORT}").rstrip("/")
+    request = Request(
+        base_url + "/api/v1/uploads",
+        data=body,
+        headers={
+            "X-Server-Key": load_server_key(api_key),
+            "Accept": "application/json",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+    except HTTPError as error:
+        try:
+            details = json.loads(error.read().decode("utf-8"))
+            message = details.get("detail", details)
+        except Exception:
+            message = error.reason
+        raise RuntimeError(f"Upload failed with HTTP {error.code}: {message}") from error
+    except URLError as error:
+        raise RuntimeError(f"Cannot connect to BC API at {base_url}: {error.reason}") from error
+
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise RuntimeError("BC API returned an invalid upload response.") from error
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="BC",
@@ -262,6 +325,7 @@ def build_parser():
 
     send_parser = subparsers.add_parser("send", help="Send a prompt to the active Gemini tab.")
     add_connection_options(send_parser)
+    send_parser.add_argument("--file", dest="files", action="append", default=[], metavar="PATH", help="Attach a local file; may be repeated.")
     send_parser.add_argument("--new-chat", action="store_true", help="Start a new Gemini conversation.")
     send_parser.add_argument("--timeout", type=int, default=240, help="Gemini task timeout in seconds.")
     send_parser.add_argument("--wait-timeout", type=int, default=None, help="Maximum time to wait for the result.")
@@ -334,13 +398,22 @@ def run_cli_command(args):
         if not prompt:
             console.print("[red]Prompt cannot be empty.[/red]")
             return 2
+        attachments = []
+        for file_path in args.files:
+            metadata = upload_file(
+                file_path,
+                api_url=args.api_url,
+                api_key=args.api_key,
+            )
+            attachments.append(metadata["upload_id"])
+            console.print(f"[dim]Uploaded: {metadata['name']} ({metadata['size']} bytes)[/dim]")
         task = api_request(
             "POST",
             "/api/v1/commands",
             {
                 "prompt": prompt,
                 "kind": "text",
-                "attachments": [],
+                "attachments": attachments,
                 "new_chat": args.new_chat,
                 "timeout_seconds": args.timeout,
                 "client_request_id": str(uuid.uuid4()),

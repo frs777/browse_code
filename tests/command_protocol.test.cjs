@@ -74,3 +74,58 @@ test("rejects unsupported client event types", () => {
         /Unsupported command event type/
     );
 });
+
+
+test("selects Gemini's document or image file input by accepted type", () => {
+    const documentInput = { accept: ".txt,.pdf,.docx,.csv" };
+    const imageInput = { accept: "image/*,video/*" };
+
+    assert.equal(
+        protocol.findFileInput([documentInput, imageInput], {
+            name: "report.pdf",
+            mimeType: "application/pdf"
+        }),
+        documentInput
+    );
+    assert.equal(
+        protocol.findFileInput([documentInput, imageInput], {
+            name: "photo.png",
+            mimeType: "image/png"
+        }),
+        imageInput
+    );
+    assert.equal(
+        protocol.findFileInput([documentInput, imageInput], {
+            name: "archive.exe",
+            mimeType: "application/octet-stream"
+        }),
+        null
+    );
+});
+
+test("requires visible attachment evidence before a file is considered accepted", () => {
+    assert.equal(
+        protocol.hasAttachmentEvidence({
+            filename: "report.pdf",
+            labels: ["report.pdf · PDF"],
+            previewCountDelta: 0
+        }),
+        true
+    );
+    assert.equal(
+        protocol.hasAttachmentEvidence({
+            filename: "photo.png",
+            labels: [],
+            previewCountDelta: 1
+        }),
+        true
+    );
+    assert.equal(
+        protocol.hasAttachmentEvidence({
+            filename: "missing.pdf",
+            labels: [],
+            previewCountDelta: 0
+        }),
+        false
+    );
+});

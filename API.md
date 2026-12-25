@@ -236,6 +236,7 @@ Punkt wejścia pakietu to komenda `BC`, mapowana w `setup.py` na `browse_code.cl
 
 Dostępne podkomendy:
 - `BC send "prompt"` — tworzy zadanie w Gemini i domyślnie czeka na wynik;
+- `BC send --file ./dokument.pdf "prompt"` — przesyła plik do Gemini jako załącznik; opcję `--file` można powtarzać;
 - `BC send --new-chat "prompt"` — jawnie rozpoczyna nową rozmowę;
 - `BC send --no-wait "prompt"` — zwraca ID zadania bez oczekiwania;
 - `BC status <id>`, `BC wait <id>`, `BC cancel <id>` — odczyt, oczekiwanie i anulowanie.
@@ -268,7 +269,7 @@ Najmniejsza brakująca funkcjonalność nie polega na kolejnym endpointzie wykon
 5. Obecny mechanizm wykrywa odpowiedź agenta i wykonuje znaczniki narzędzi.
 6. Wynik końcowy jest przypisywany do identyfikatora zadania i udostępniany klientowi CLI/API.
 
-Mechanizm dostarczenia został wybrany i wdrożony po stronie backendu: WebSocket endpoint /extension/ws z rejestracją aktywnego rozszerzenia, wersjonowaniem protokołu, kolejką poleceń i korelacją po command_id. Istniejące rozszerzenie Chrome rejestruje się na tym kanale po inicjalizacji lub wznowieniu sesji. CLI `BC` udostępnia już `send/status/wait/cancel` jako klient HTTP. Upload plików i API artefaktów pozostają kolejnymi etapami. HTTP 202 oznacza wyłącznie przyjęcie do kolejki — nie wykonanie.
+Mechanizm dostarczenia został wybrany i wdrożony po stronie backendu: WebSocket endpoint /extension/ws z rejestracją aktywnego rozszerzenia, wersjonowaniem protokołu, kolejką poleceń i korelacją po command_id. Istniejące rozszerzenie Chrome rejestruje się na tym kanale po inicjalizacji lub wznowieniu sesji. CLI `BC` udostępnia `send/status/wait/cancel` oraz upload plików jako klient HTTP. Pozostaje API artefaktów. HTTP 202 oznacza wyłącznie przyjęcie do kolejki — nie wykonanie.
 
 ### Poza zakresem pierwszego etapu
 
@@ -313,7 +314,23 @@ Przykład:
 
 Odpowiedź HTTP 202 zawiera identyfikator `id`, `request_id`, stan `queued`, pełny snapshot zadania oraz adresy odczytu i anulowania. Ponowienie tego samego `client_request_id` z identycznym żądaniem zwraca istniejące zadanie. Użycie tego samego identyfikatora z inną treścią zwraca HTTP 409.
 
-Na tym etapie pole `attachments` musi być puste. Upload plików zostanie udostępniony w kolejnym etapie; próba przesłania identyfikatorów plików zwraca HTTP 501.
+Pole `attachments` zawiera identyfikatory zwrócone przez upload API. Każdy identyfikator jest rozwiązywany do bezpiecznych metadanych pliku; nieznany lub wygasły upload zwraca HTTP 404.
+
+### 10.1.1 Upload pliku
+
+`POST /api/v1/uploads` — multipart/form-data, pole `file`, nagłówek `X-Server-Key`.
+
+Odpowiedź HTTP 201 zwraca `upload_id`, oryginalną nazwę, wykryty MIME, rozmiar, SHA-256 i czas wygaśnięcia. Nie ujawnia lokalnej ścieżki serwera.
+
+Rozszerzenie pobiera bajty przez `GET /api/v1/uploads/{upload_id}/content`, wymagający zarówno `X-Server-Key`, jak i aktywnego `X-Session-Token`. Ten endpoint służy wyłącznie do przekazania pliku istniejącemu rozszerzeniu.
+
+Aktualne limity:
+- maksymalnie 25 MiB na plik;
+- maksymalnie 10 załączników w jednym zadaniu;
+- retencja uploadu: 1 godzina;
+- typy obejmują PDF, popularne formaty tekstowe/kodu, DOC/DOCX/ODT, XLS/XLSX, PPTX, ZIP oraz PNG/JPEG/WEBP/GIF;
+- typ jest weryfikowany na podstawie zawartości, a deklarowany MIME jest porównywany z wykrytym typem;
+- pliki są zapisywane poza workspace, w prywatnym katalogu `~/.browse_code/uploads`, z uprawnieniami pliku 0600.
 
 ### 10.2 Odczyt i anulowanie
 
@@ -338,7 +355,7 @@ Pierwsza wiadomość po połączeniu musi być rejestracją:
 }
 ```
 
-Token jest przesyłany w treści pierwszej wiadomości, nie w URL. Backend akceptuje jedną aktywną kartę Gemini. Błędna wersja protokołu, token lub platforma powoduje zamknięcie połączenia kodem 4400, 4401 lub 4403; druga karta otrzymuje 4409.
+Token jest przesyłany w treści pierwszej wiadomości, nie w URL. Backend akceptuje wyłącznie Origin `https://gemini.google.com` i jedną aktywną kartę Gemini. Błędna wersja protokołu, Origin, token lub platforma powoduje zamknięcie połączenia kodem 4400, 4401 lub 4403; druga karta otrzymuje 4409.
 
 Po rejestracji serwer zwraca `extension.ready` i wysyła zadania jako `command.send`. Rozszerzenie raportuje zdarzenia:
 - `event.command_accepted`;
@@ -362,5 +379,6 @@ Możliwe stany końcowe: `completed`, `failed`, `timeout`, `cancelled`. Nie każ
 - Jedna aktywna karta Gemini i jedno połączenie rozszerzenia.
 - Limit kolejki: 20 oczekujących zadań; historia jest ograniczona do 200 wpisów.
 - Timeout zadania domyślnie 240 sekund, dozwolony zakres 5–1800 sekund.
-- Backend kanału poleceń i klient WebSocket w istniejącym rozszerzeniu Chrome są zaimplementowane. Automatyczne połączenie następuje po inicjalizacji/wznowieniu sesji; wysłanie tekstu i odbiór końcowej odpowiedzi są obsługiwane przez istniejący obserwator Gemini. Nie wykonano jeszcze testu E2E na żywej karcie po aktywacji zmian.
-- Upload plików, odbiór grafik jako artefaktów oraz komendy CLI są kolejnymi etapami.
+- Backend kanału poleceń, klient WebSocket istniejącego rozszerzenia Chrome oraz CLI `BC send/status/wait/cancel` są zaimplementowane. Automatyczne połączenie następuje po inicjalizacji/wznowieniu sesji; tekst i załączniki są obsługiwane przez UI Gemini. Nie wykonano jeszcze testu E2E na żywej karcie po aktywacji zmian.
+- Uploady są procesowo rejestrowane; po restarcie ich identyfikatory wygasają. Pliki nie są usuwane z workspace, ponieważ są przechowywane w osobnym katalogu tymczasowym.
+- Odbiór wygenerowanych grafik jako artefaktów oraz komendy `BC artifacts list/download` pozostają kolejnymi etapami.

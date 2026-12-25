@@ -92,6 +92,9 @@ After starting the local server with `BC` and initializing the existing Chrome e
 
 ```bash
 BC send "Summarize the current Gemini conversation"
+BC send --file ./report.pdf "Analyze this document"
+BC send --file ./one.pdf --file ./two.txt "Compare these files"
+BC send --file ./diagram.png "Describe this image"
 BC send --new-chat "Start a new analysis"
 BC send --no-wait "Run a longer task"
 BC status <task-id>

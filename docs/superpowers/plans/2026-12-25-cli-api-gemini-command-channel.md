@@ -1,6 +1,6 @@
 # CLI/API → Gemini Web command channel — plan architektury
 
-> Status: architektura zatwierdzona; wdrażanie etapowe. Backend managera, HTTP API, WebSocket i klient WebSocket istniejącego rozszerzenia Chrome są już zaimplementowane i lokalnie przetestowane. CLI, upload plików i artefakty pozostają w toku.
+> Status: architektura zatwierdzona; wdrażanie etapowe. Backend managera, HTTP API, WebSocket, klient WebSocket istniejącego rozszerzenia Chrome, CLI `BC` oraz upload/transfer plików przez UI Gemini są zaimplementowane i przetestowane jednostkowo/API. Test E2E na aktywnej karcie oraz odbiór grafik jako artefaktów pozostają do wykonania.
 > Pierwszy zakres: istniejące rozszerzenie Browse Code dla Chrome + aktywna sesja Gemini Web.
 > Firefox i bezpośrednie uruchamianie agentów przez ich natywne CLI/API pozostają kolejnymi etapami.
 
@@ -98,7 +98,7 @@ Przesłanie plików wejściowych odbywa się osobnym endpointem upload, aby nie 
 
 - `POST /api/v1/uploads` — multipart/form-data; przyjmuje plik, waliduje rozmiar i typ, zapisuje go w kontrolowanym katalogu tymczasowym i zwraca `upload_id`, nazwę, MIME oraz rozmiar.
 - `POST /api/v1/commands` — polecenie może wskazywać jeden lub wiele wcześniej przesłanych `upload_id`.
-- Pliki są przypisane do właściciela/sesji i mogą zostać wykorzystane tylko w dozwolonym zadaniu; uploady osierocone są sprzątane według ograniczonej retencji.
+- Upload API wymaga lokalnego klucza serwera; pobranie bajtów przez rozszerzenie wymaga dodatkowo aktywnego tokenu sesji. Metadane uploadów są procesowe, a pliki mają ograniczoną retencję i prywatne uprawnienia systemowe.
 
 Typ zadania wejściowego:
 - `text` — prompt, opcjonalnie z załącznikami. Polecenie generowania grafiki jest zwykłym promptem tekstowym; wygenerowany obraz trafia do `artifacts[]`.
@@ -196,7 +196,7 @@ CLI jest klientem HTTP tego samego API; nie implementuje osobnego transportu do 
 - Nowy `browse_code/command_protocol.py`: wersjonowanie i walidacja komunikatów.
 - Nowy moduł uploadu/artefaktów tylko jeśli obecne funkcje nie zapewniają bezpiecznego, spójnego rozwiązania.
 - **Istniejące** `browse_code/extension_chrome/manifest.json`, `background.js`, `content.js` i `popup.js`: rozszerzyć obecne pliki; nie tworzyć drugiego rozszerzenia ani konkurencyjnego zestawu skryptów.
-- `browse_code/cli.py`: wdrożone `BC send/status/wait/cancel` jako klient HTTP; kolejne zadania: `--file` i `artifacts list/download`.
+- `browse_code/cli.py`: wdrożone `BC send/status/wait/cancel` oraz powtarzalne `--file` jako klient HTTP; kolejne zadanie: `artifacts list/download`.
 - `API.md`: uzupełnić istniejącą dokumentację po zachowaniu jej treści; dodać endpointy, przykłady curl/CLI, upload, limity, stany, błędy, autoryzację i artefakty.
 - Testy jednostkowe managera/protokołu, API/uploadu, WebSocket, CLI i E2E na żywym Gemini w Chrome.
 
@@ -205,11 +205,11 @@ CLI jest klientem HTTP tego samego API; nie implementuje osobnego transportu do 
 1. **Kontrakt i model zadania** — doprecyzować endpointy, pola, stany, limity i błędy; testy TDD.
 2. **Manager + protokół** — bez zmiany zachowania obecnego `/extension/run-tool`.
 3. **Kanał w istniejącym rozszerzeniu Chrome** — WebSocket, rejestracja wykonawcy i kierowanie zadań.
-4. **HTTP API i upload** — tworzenie zadań, przyjmowanie plików, odczyt, anulowanie, autoryzacja.
-5. **CLI** — `send/status/wait/cancel` jako klient HTTP.
-6. **Załączniki Gemini** — potwierdzone dodawanie plików w UI, wysłanie promptu po akceptacji załączników.
-7. **Grafika** — generowanie i zapis nowego obrazu jako artefaktu.
-8. **E2E i dokumentacja** — tekst, pojedynczy/wiele plików, kolejka, busy, timeout, disconnect, idempotencja, grafika, wynik i Request ID.
+4. **HTTP API i upload** — wdrożone: tworzenie zadań, upload multipart, walidacja MIME/rozmiaru, odczyt pliku przez autoryzowaną sesję i retencja.
+5. **CLI** — wdrożone: `BC send/status/wait/cancel`, `--file` i oczekiwanie na wynik.
+6. **Załączniki Gemini** — wdrożona obsługa przez input file w istniejącym UI; kod wymaga jeszcze E2E na aktywnej karcie, aby potwierdzić zachowanie obecnej wersji Gemini.
+7. **Grafika** — do wykonania: wykrywanie nowego obrazu wygenerowanego w ramach zadania i zapis jako artefaktu.
+8. **E2E i dokumentacja** — do wykonania: aktywacja Chrome/backendu, test tekstu i plików na żywym Gemini, następnie grafika i pełna korelacja Request ID.
 
 Każda logiczna zmiana: kod → testy → osobny commit → wpis dokumentacji w tym samym commicie. Nie commitować cudzych/niepowiązanych zmian. Commit nie oznacza push, publikacji, restartu ani wdrożenia.
 

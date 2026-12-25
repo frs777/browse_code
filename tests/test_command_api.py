@@ -109,6 +109,53 @@ def test_missing_command_returns_404(client):
     assert response.status_code == 404
 
 
+def test_websocket_dispatches_only_one_command_at_a_time(client):
+    import time
+
+    test_client, _ = client
+    token = "websocket-serial-test-session"
+    server.ACTIVE_SESSION_TOKENS.add(token)
+    headers = {"X-Server-Key": server.SERVER_AUTH_KEY}
+
+    try:
+        with test_client.websocket_connect("/extension/ws") as websocket:
+            websocket.send_json({
+                "type": "extension.hello",
+                "protocol_version": 1,
+                "session_token": token,
+                "platform": "Gemini",
+                "tab_id": "serial-test-tab",
+            })
+            assert websocket.receive_json()["type"] == "extension.ready"
+
+            first = test_client.post("/api/v1/commands", headers=headers, json={"prompt": "first"})
+            second = test_client.post("/api/v1/commands", headers=headers, json={"prompt": "second"})
+            first_id = first.json()["id"]
+            second_id = second.json()["id"]
+
+            dispatched = websocket.receive_json()
+            assert dispatched["command"]["id"] == first_id
+            time.sleep(0.25)
+            second_state = test_client.get(
+                f"/api/v1/commands/{second_id}",
+                headers=headers,
+            )
+            assert second_state.json()["status"] == "queued"
+
+            websocket.send_json({"type": "event.command_accepted", "command_id": first_id})
+            websocket.send_json({
+                "type": "event.generation_completed",
+                "command_id": first_id,
+                "text": "first complete",
+                "artifacts": [],
+            })
+
+            next_command = websocket.receive_json()
+            assert next_command["command"]["id"] == second_id
+    finally:
+        server.ACTIVE_SESSION_TOKENS.discard(token)
+
+
 def test_websocket_dispatches_command_and_records_completion(client):
     test_client, _ = client
     token = "websocket-test-session"

@@ -656,6 +656,9 @@ async def extension_command_socket(websocket: WebSocket):
     async def dispatch_commands():
         while True:
             command = await COMMAND_MANAGER.wait_next_command()
+            current = await COMMAND_MANAGER.get(command["id"])
+            if not current or current["status"] != "dispatched":
+                continue
             await websocket.send_json({
                 "type": "command.send",
                 "protocol_version": COMMAND_PROTOCOL_VERSION,
@@ -665,6 +668,11 @@ async def extension_command_socket(websocket: WebSocket):
                 _expire_command(command["id"], command["timeout_seconds"])
             )
             COMMAND_TIMEOUT_TASKS[command["id"]] = timeout_task
+            while True:
+                current = await COMMAND_MANAGER.get(command["id"])
+                if not current or current["status"] in CommandManager.TERMINAL_STATES:
+                    break
+                await asyncio.sleep(0.1)
 
     sender = asyncio.create_task(dispatch_commands())
     try:

@@ -262,7 +262,7 @@ Najmniejsza brakująca funkcjonalność nie polega na kolejnym endpointzie wykon
 5. Obecny mechanizm wykrywa odpowiedź agenta i wykonuje znaczniki narzędzi.
 6. Wynik końcowy jest przypisywany do identyfikatora zadania i udostępniany klientowi CLI/API.
 
-Mechanizm dostarczenia został wybrany i wdrożony po stronie backendu: WebSocket endpoint /extension/ws z rejestracją aktywnego rozszerzenia, wersjonowaniem protokołu, kolejką poleceń i korelacją po command_id. Rozszerzenie Chrome i klient CLI są kolejnymi elementami integracji. HTTP 202 oznacza wyłącznie przyjęcie do kolejki — nie wykonanie.
+Mechanizm dostarczenia został wybrany i wdrożony po stronie backendu: WebSocket endpoint /extension/ws z rejestracją aktywnego rozszerzenia, wersjonowaniem protokołu, kolejką poleceń i korelacją po command_id. Istniejące rozszerzenie Chrome rejestruje się na tym kanale po inicjalizacji lub wznowieniu sesji. Klient CLI jest kolejnym elementem integracji. HTTP 202 oznacza wyłącznie przyjęcie do kolejki — nie wykonanie.
 
 ### Poza zakresem pierwszego etapu
 
@@ -356,5 +356,5 @@ Możliwe stany końcowe: `completed`, `failed`, `timeout`, `cancelled`. Nie każ
 - Jedna aktywna karta Gemini i jedno połączenie rozszerzenia.
 - Limit kolejki: 20 oczekujących zadań; historia jest ograniczona do 200 wpisów.
 - Timeout zadania domyślnie 240 sekund, dozwolony zakres 5–1800 sekund.
-- Backend kanału poleceń jest zaimplementowany i przetestowany przez TestClient/WebSocket. Istniejące rozszerzenie nie zostało jeszcze podłączone do WebSocket; dlatego nie należy traktować API jako gotowej integracji E2E.
+- Backend kanału poleceń i klient WebSocket w istniejącym rozszerzeniu Chrome są zaimplementowane. Automatyczne połączenie następuje po inicjalizacji/wznowieniu sesji; wysłanie tekstu i odbiór końcowej odpowiedzi są obsługiwane przez istniejący obserwator Gemini. Nie wykonano jeszcze testu E2E na żywej karcie po aktywacji zmian.
 - Upload plików, odbiór grafik jako artefaktów oraz komendy CLI są kolejnymi etapami.

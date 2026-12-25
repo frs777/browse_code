@@ -1,5 +1,7 @@
 const TOOL_PROTOCOL = globalThis.BrowseCodeToolProtocol;
 if (!TOOL_PROTOCOL) throw new Error("Browse Code tool protocol failed to load.");
+const COMMAND_PROTOCOL = globalThis.BrowseCodeCommandProtocol;
+if (!COMMAND_PROTOCOL) throw new Error("Browse Code command protocol failed to load.");
 
 const isFirefox = chrome.runtime.getURL('').startsWith('moz-extension://');
 
@@ -33,15 +35,134 @@ const hostname = window.location.hostname;
 let PLATFORM = {};
 let sessionToken = sessionStorage.getItem('agentSessionToken') || null;
 let serverKey = null;
+let commandSocket = null;
+let commandSocketPromise = null;
+let commandSocketReady = false;
+let commandReconnectTimer = null;
+let commandReconnectAttempts = 0;
+let activeExternalCommand = null;
+let pendingExternalCommand = null;
 
 chrome.storage.local.get(['serverKey'], (res) => {
     if (res.serverKey) serverKey = res.serverKey;
+    if (sessionToken && hostname === 'gemini.google.com') {
+        connectCommandSocket().catch(error => console.warn("Gemini command channel is not connected:", error.message));
+    }
 });
 chrome.storage.onChanged.addListener((changes, namespace) => {
     if (namespace === 'local' && changes.serverKey) {
         serverKey = changes.serverKey.newValue;
     }
 });
+
+function sendCommandEvent(type, commandId, fields = {}) {
+    if (!commandSocketReady || !commandSocket || commandSocket.readyState !== WebSocket.OPEN) {
+        console.warn("Cannot report Gemini command event: command channel is disconnected.");
+        return false;
+    }
+    try {
+        commandSocket.send(JSON.stringify(COMMAND_PROTOCOL.createEvent(type, commandId, fields)));
+        return true;
+    } catch (error) {
+        console.error("Failed to send Gemini command event:", error);
+        return false;
+    }
+}
+
+function scheduleCommandSocketReconnect(closeCode) {
+    if (!sessionToken || hostname !== 'gemini.google.com' || commandReconnectTimer) return;
+    if ([4400, 4401, 4403, 4409].includes(closeCode)) return;
+    if (commandReconnectAttempts >= 8) {
+        console.error("Gemini command channel reconnect limit reached; resume the session manually.");
+        return;
+    }
+
+    const delay = Math.min(1000 * (2 ** commandReconnectAttempts), 15000);
+    commandReconnectAttempts++;
+    commandReconnectTimer = setTimeout(() => {
+        commandReconnectTimer = null;
+        connectCommandSocket().catch(error => console.warn("Gemini command channel reconnect failed:", error.message));
+    }, delay);
+}
+
+function connectCommandSocket() {
+    if (hostname !== 'gemini.google.com' || !sessionToken) return Promise.resolve(false);
+    if (commandSocketReady && commandSocket && commandSocket.readyState === WebSocket.OPEN) {
+        return Promise.resolve(true);
+    }
+    if (commandSocketPromise) return commandSocketPromise;
+    if (commandReconnectTimer) {
+        clearTimeout(commandReconnectTimer);
+        commandReconnectTimer = null;
+    }
+
+    const socketUrl = LOCAL_SERVER.replace(/^http/, "ws") + "/extension/ws";
+    const socket = new WebSocket(socketUrl);
+    commandSocket = socket;
+
+    commandSocketPromise = new Promise((resolve, reject) => {
+        let settled = false;
+        const fail = error => {
+            if (settled) return;
+            settled = true;
+            commandSocketPromise = null;
+            reject(error);
+        };
+
+        socket.addEventListener("open", () => {
+            try {
+                socket.send(JSON.stringify(COMMAND_PROTOCOL.createHello({
+                    sessionToken,
+                    platform: PLATFORM.name,
+                    tabId: window.location.pathname
+                })));
+            } catch (error) {
+                fail(error);
+                socket.close();
+            }
+        });
+
+        socket.addEventListener("message", event => {
+            const parsed = COMMAND_PROTOCOL.parseServerMessage(event.data);
+            if (parsed.kind === "invalid") {
+                console.error("Invalid message from Gemini command channel:", parsed.error);
+                return;
+            }
+            if (parsed.kind === "ready") {
+                commandSocketReady = true;
+                commandReconnectAttempts = 0;
+                if (!settled) {
+                    settled = true;
+                    commandSocketPromise = null;
+                    resolve(true);
+                }
+                return;
+            }
+            if (parsed.kind === "command") {
+                handleExternalCommand(parsed.command).catch(error => {
+                    console.error("External Gemini command failed:", error);
+                });
+                return;
+            }
+            if (parsed.kind === "cancel") {
+                handleExternalCommandCancel(parsed.commandId);
+            }
+        });
+
+        socket.addEventListener("error", () => {
+            fail(new Error("WebSocket connection to the local command API failed."));
+        });
+
+        socket.addEventListener("close", event => {
+            commandSocketReady = false;
+            commandSocketPromise = null;
+            if (!settled) fail(new Error("Gemini command channel closed before registration (code " + event.code + ")."));
+            scheduleCommandSocketReconnect(event.code);
+        });
+    });
+
+    return commandSocketPromise;
+}
 
 if (hostname === 'gemini.google.com' || hostname.endsWith('.gemini.google.com')) {
     PLATFORM = {
@@ -329,7 +450,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 messageQueue.push("[System - Info]: Backend agent bridge resumed and listening. Ready to execute commands!");
             }
 
-            sendResponse({ status: "ready" });
+            const commandChannelReady = await connectCommandSocket().catch(error => {
+                console.warn("Agent session is ready, but the command channel is unavailable:", error.message);
+                return false;
+            });
+            sendResponse({ status: "ready", command_channel: commandChannelReady });
         })
         .catch(error => {
             console.error("Agent initialization failed:", error);
@@ -362,6 +487,119 @@ window.addEventListener('message', (event) => {
         }).catch(err => console.error(err));
     }
 });
+
+async function waitForCommandIdle(commandId, timeoutMs) {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+        if (!pendingExternalCommand || pendingExternalCommand.id !== commandId || pendingExternalCommand.cancelled) {
+            return { ready: false, code: "CANCELLED", message: "Command was cancelled before it was sent." };
+        }
+        const inputBox = document.querySelector(PLATFORM.inputBox);
+        const editorText = inputBox
+            ? (inputBox.tagName === "INPUT" || inputBox.tagName === "TEXTAREA"
+                ? inputBox.value
+                : inputBox.innerText || inputBox.textContent)
+            : "";
+
+        if (editorText && editorText.trim()) {
+            return { ready: false, code: "COMPOSER_NOT_EMPTY", message: "The Gemini composer contains unsent user text." };
+        }
+        if (
+            !isGenerationActive() &&
+            !isWaitingForLLM &&
+            !isInjectingQueue &&
+            messageQueue.length === 0
+        ) {
+            return { ready: true };
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    return { ready: false, code: "GEMINI_BUSY_TIMEOUT", message: "Gemini did not become idle before the command timeout." };
+}
+
+async function handleExternalCommand(command) {
+    if (PLATFORM.name !== "Gemini") {
+        sendCommandEvent("event.command_failed", command.id, {
+            code: "UNSUPPORTED_PLATFORM",
+            message: "This command channel currently supports Gemini Web only."
+        });
+        return;
+    }
+    if (activeExternalCommand || pendingExternalCommand) {
+        sendCommandEvent("event.command_failed", command.id, {
+            code: "BUSY",
+            message: "Another external command is already active in this tab."
+        });
+        return;
+    }
+    if (command.attachments && command.attachments.length > 0) {
+        sendCommandEvent("event.command_failed", command.id, {
+            code: "ATTACHMENTS_NOT_READY",
+            message: "File attachments are not enabled in the Chrome extension yet."
+        });
+        return;
+    }
+
+    pendingExternalCommand = { id: command.id, cancelled: false };
+    const idle = await waitForCommandIdle(command.id, (command.timeout_seconds || 240) * 1000);
+    if (!pendingExternalCommand || pendingExternalCommand.id !== command.id || pendingExternalCommand.cancelled) {
+        return;
+    }
+    if (!idle.ready) {
+        sendCommandEvent("event.command_failed", command.id, idle);
+        pendingExternalCommand = null;
+        return;
+    }
+
+    try {
+        if (command.new_chat) await startNewChat();
+        if (!pendingExternalCommand || pendingExternalCommand.id !== command.id || pendingExternalCommand.cancelled) {
+            return;
+        }
+
+        activeExternalCommand = {
+            id: command.id,
+            requestId: command.request_id
+        };
+        pendingExternalCommand = null;
+        sendCommandEvent("event.command_accepted", command.id);
+
+        const sent = await injectAndSend(command.prompt, {
+            shouldAbort: () => !activeExternalCommand || activeExternalCommand.id !== command.id
+        });
+        if (!sent) {
+            throw new Error("Gemini did not confirm that the prompt was sent.");
+        }
+        sendCommandEvent("event.generation_started", command.id);
+    } catch (error) {
+        sendCommandEvent("event.command_failed", command.id, {
+            code: "PROMPT_SEND_FAILED",
+            message: error.message || "Prompt could not be sent to Gemini."
+        });
+        activeExternalCommand = null;
+        pendingExternalCommand = null;
+    }
+}
+
+function handleExternalCommandCancel(commandId) {
+    if (pendingExternalCommand && pendingExternalCommand.id === commandId) {
+        pendingExternalCommand.cancelled = true;
+        pendingExternalCommand = null;
+        return;
+    }
+    if (!activeExternalCommand || activeExternalCommand.id !== commandId) return;
+    const stopButton = Array.from(document.querySelectorAll("button")).find(button =>
+        TOOL_PROTOCOL.isGeminiStopButton({
+            ariaLabel: button.getAttribute("aria-label"),
+            matTooltip: button.getAttribute("mattooltip"),
+            title: button.getAttribute("title"),
+            textContent: button.textContent,
+            innerText: button.innerText
+        })
+    );
+    if (stopButton) stopButton.click();
+    activeExternalCommand = null;
+}
 
 async function startNewChat() {
     if (PLATFORM.name === "HuggingFace") {
@@ -402,7 +640,7 @@ async function startNewChat() {
     await new Promise(r => setTimeout(r, 2000));
 }
 
-async function injectAndSend(promptText) {
+async function injectAndSend(promptText, options = {}) {
     if (PLATFORM.name === "ChatGPT") {
         return injectAndSendChatGPT(promptText);
     }
@@ -445,8 +683,24 @@ async function injectAndSend(promptText) {
 
     const normalizePromptText = value => String(value || "").replace(/\s+/g, " ").trim();
     const enteredText = normalizePromptText(inputBox.innerText || inputBox.textContent);
-    if (!enteredText.includes(normalizePromptText(promptText))) {
+    const normalizedPrompt = normalizePromptText(promptText);
+    if (!enteredText.includes(normalizedPrompt)) {
         console.error("Prompt injection was not confirmed in the Gemini editor; refusing to send a partial or empty message.");
+        return false;
+    }
+
+    if (typeof options.shouldAbort === "function" && options.shouldAbort()) {
+        if (enteredText === normalizedPrompt) {
+            if (inputBox.tagName === "INPUT" || inputBox.tagName === "TEXTAREA") {
+                inputBox.value = "";
+            } else {
+                inputBox.focus();
+                document.execCommand("selectAll", false, null);
+                document.execCommand("delete", false, null);
+            }
+            inputBox.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+            inputBox.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        }
         return false;
     }
 
@@ -775,7 +1029,15 @@ function trackResponse(initialText, responseContainer) {
         responseContainer.setAttribute("data-agent-processed", "true");
 
         if (state === "timed_out" || !responseContainer.isConnected) {
-            messageQueue.push("\n[System - Error]: Response collection timed out or the response disappeared. Tool execution status is UNKNOWN; no automatic retry was made.");
+            if (activeExternalCommand) {
+                sendCommandEvent("event.command_failed", activeExternalCommand.id, {
+                    code: "RESPONSE_TIMEOUT",
+                    message: "Response collection timed out or the Gemini response disappeared. Completion is unknown."
+                });
+                activeExternalCommand = null;
+            } else {
+                messageQueue.push("\n[System - Error]: Response collection timed out or the response disappeared. Tool execution status is UNKNOWN; no automatic retry was made.");
+            }
             isWaitingForLLM = false;
             return;
         }
@@ -784,13 +1046,29 @@ function trackResponse(initialText, responseContainer) {
         const parsed = TOOL_PROTOCOL.classifyToolResponse(currentText);
 
         if (parsed.kind === "none") {
-            maybeQueueRepeatedExecutionNudge(responseContainer);
+            if (activeExternalCommand) {
+                sendCommandEvent("event.generation_completed", activeExternalCommand.id, {
+                    text: currentText,
+                    artifacts: []
+                });
+                activeExternalCommand = null;
+            } else {
+                maybeQueueRepeatedExecutionNudge(responseContainer);
+            }
             isWaitingForLLM = false;
             return;
         }
 
         if (parsed.kind === "malformed") {
-            messageQueue.push("\n[System - Error]: Malformed or incomplete tool call. No tool from this response was executed. Please resend the complete tool call.");
+            if (activeExternalCommand) {
+                sendCommandEvent("event.command_failed", activeExternalCommand.id, {
+                    code: "MALFORMED_RESPONSE",
+                    message: "Gemini returned an incomplete or malformed Browse Code tool call."
+                });
+                activeExternalCommand = null;
+            } else {
+                messageQueue.push("\n[System - Error]: Malformed or incomplete tool call. No tool from this response was executed. Please resend the complete tool call.");
+            }
             isWaitingForLLM = false;
             return;
         }

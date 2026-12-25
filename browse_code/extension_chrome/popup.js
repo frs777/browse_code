@@ -61,8 +61,10 @@ document.addEventListener('DOMContentLoaded', () => {
                         btn.innerText = response?.error || 'Agent initialization failed';
                         setTimeout(() => btn.innerText = defaultText, 5000);
                     } else {
-                        btn.innerText = 'Bridge Ready';
-                        setTimeout(() => btn.innerText = defaultText, 3000);
+                        btn.innerText = response.command_channel === false
+                            ? 'Bridge Ready (command channel offline)'
+                            : 'Bridge Ready';
+                        setTimeout(() => btn.innerText = defaultText, 5000);
                     }
                 });
             } else {

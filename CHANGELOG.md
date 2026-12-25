@@ -11,6 +11,8 @@ All notable changes to this project will be documented in this file.
 - Added the uppercase `BC` CLI entry point and `send/status/wait/cancel` commands as HTTP API clients. `BC send` waits for the task result by default; `--no-wait` returns the task ID.
 - Added authenticated multipart upload for files up to 25 MiB, content-based MIME validation, private temporary storage, one-hour retention, and session-authenticated file delivery to the existing Chrome extension.
 - Added repeated `BC send --file PATH` options and Gemini UI attachment transfer with visible-preview confirmation; prompts are not sent when the attachment cannot be confirmed.
+- Added persistent generated-image artifact metadata, command/request correlation, authenticated artifact listing and download endpoints, and `BC artifacts list/download` commands.
+- Correlated newly generated images with the active external command while excluding pre-existing images and user-supplied image attachments; command completion waits for the bounded artifact-capture window and pending image saves.
 - Serialized dispatch so only one external command is active in the Gemini tab at a time; added bounded reconnect attempts without automatic replay of uncertain commands.
 
 ### Reliability

@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from .command_manager import CommandManager
 from .upload_store import UploadStore
+from .artifact_store import ArtifactStore
 
 async def check_extension_connection():
     from pathlib import Path
@@ -256,37 +257,114 @@ async def extension_ping(v: str = None, x_session_token: str = Header(None)):
 
 class ImageModel(BaseModel):
     base64: str
+    command_id: str | None = None
+    request_id: str | None = None
+
 
 @app.post("/extension/save-image")
 async def save_image(data: ImageModel, x_session_token: str = Header(None), x_server_key: str = Header(None)):
+    import base64
+
     verify_server_key(x_server_key)
     verify_session(x_session_token)
-    import base64
+
+    if data.command_id:
+        task = await COMMAND_MANAGER.get(data.command_id)
+        if not task or not data.request_id or task["request_id"] != data.request_id:
+            raise HTTPException(status_code=409, detail="ARTIFACT_COMMAND_CORRELATION_FAILED")
+    elif data.request_id:
+        raise HTTPException(status_code=400, detail="REQUEST_ID_WITHOUT_COMMAND_ID")
+
+    if len(data.base64) > 36 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="ARTIFACT_TOO_LARGE")
     try:
         header, encoded = data.base64.split(",", 1)
-        ext = "png"
-        if "jpeg" in header or "jpg" in header:
-            ext = "jpg"
-        elif "webp" in header:
-            ext = "webp"
-        elif "svg" in header:
-            ext = "svg"
-            
-        image_data = base64.b64decode(encoded)
-        creations_dir = os.path.join(WORKSPACE_DIR, "agent-creations")
-        os.makedirs(creations_dir, exist_ok=True)
-        
-        filename = f"generated_{uuid.uuid4().hex[:8]}.{ext}"
-        filepath = os.path.join(creations_dir, filename)
-        
-        with open(filepath, "wb") as f:
-            f.write(image_data)
-            
-        rel_path = f"agent-creations/{filename}"
-        print(f"\n{C_OK}[+] Saved AI image to {rel_path}{C_RESET}")
-        return {"status": "ok", "path": rel_path}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+        if ";base64" not in header or not header.startswith("data:image/"):
+            raise ValueError("INVALID_IMAGE_DATA_URI")
+        mime_type = header[5:].split(";", 1)[0].lower()
+        image_data = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="INVALID_IMAGE_DATA")
+    if not image_data or len(image_data) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="ARTIFACT_TOO_LARGE")
+
+    extensions = {
+        "image/png": ("png", image_data.startswith(b"\x89PNG\r\n\x1a\n")),
+        "image/jpeg": ("jpg", image_data.startswith(b"\xff\xd8\xff")),
+        "image/webp": ("webp", image_data.startswith(b"RIFF") and image_data[8:12] == b"WEBP"),
+        "image/gif": ("gif", image_data[:6] in {b"GIF87a", b"GIF89a"}),
+    }
+    if mime_type == "image/svg+xml":
+        lowered = image_data.lstrip().lower()
+        has_event_attribute = re.search(rb"\bon[a-z]+\s*=", lowered) is not None
+        valid_svg = (
+            b"<svg" in lowered[:1024]
+            and b"<script" not in lowered
+            and b"javascript:" not in lowered
+            and not has_event_attribute
+        )
+        extension = "svg"
+        valid_content = valid_svg
+    elif mime_type in extensions:
+        extension, valid_content = extensions[mime_type]
+    else:
+        raise HTTPException(status_code=415, detail="UNSUPPORTED_IMAGE_MIME")
+    if not valid_content:
+        raise HTTPException(status_code=415, detail="IMAGE_MIME_CONTENT_MISMATCH")
+
+    workspace = Path(WORKSPACE_DIR).expanduser().resolve()
+    creations_dir = workspace / "agent-creations"
+    if creations_dir.is_symlink():
+        raise HTTPException(status_code=400, detail="ARTIFACT_DIRECTORY_MUST_NOT_BE_SYMLINK")
+    creations_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    creations_dir = creations_dir.resolve()
+    if not creations_dir.is_relative_to(workspace):
+        raise HTTPException(status_code=400, detail="ARTIFACT_PATH_OUTSIDE_WORKSPACE")
+
+    filename = f"generated_{uuid.uuid4().hex}.{extension}"
+    filepath = creations_dir / filename
+    descriptor = os.open(filepath, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(image_data)
+        artifact = ARTIFACT_STORE.register(
+            workspace_root=workspace,
+            file_path=filepath,
+            mime_type=mime_type,
+            command_id=data.command_id,
+            request_id=data.request_id,
+        )
+        if data.command_id:
+            await COMMAND_MANAGER.add_artifact(data.command_id, artifact)
+    except Exception:
+        filepath.unlink(missing_ok=True)
+        raise
+
+    relative_path = filepath.relative_to(workspace).as_posix()
+    print(f"\n{C_OK}[+] Saved AI image to {relative_path}{C_RESET}")
+    return {"status": "ok", "path": relative_path, "artifact": artifact}
+
+
+@app.get("/api/v1/artifacts")
+async def list_artifacts(command_id: str | None = None, x_server_key: str = Header(None)):
+    verify_server_key(x_server_key)
+    artifacts = ARTIFACT_STORE.list(WORKSPACE_DIR, command_id=command_id)
+    return {"artifacts": artifacts, "count": len(artifacts)}
+
+
+@app.get("/api/v1/artifacts/{artifact_id}")
+async def download_artifact(artifact_id: str, x_server_key: str = Header(None)):
+    verify_server_key(x_server_key)
+    metadata = ARTIFACT_STORE.get(WORKSPACE_DIR, artifact_id)
+    path = ARTIFACT_STORE.get_path(WORKSPACE_DIR, artifact_id)
+    if not metadata or path is None:
+        raise HTTPException(status_code=404, detail="ARTIFACT_NOT_FOUND")
+    return FileResponse(
+        path,
+        media_type=metadata["mime_type"],
+        filename=metadata["name"],
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 def cleanup_background_processes():
     print(f"\n{C_WARN}⏻  Shutting down — cleaning up background processes...{C_RESET}")
@@ -533,7 +611,9 @@ TOOL_REQUEST_CACHE = RequestReplayCache()
 # invalidates pending tasks and requires the extension to reconnect.
 COMMAND_MANAGER = CommandManager()
 UPLOAD_STORE = UploadStore(Path.home() / ".browse_code" / "uploads")
+ARTIFACT_STORE = ArtifactStore()
 COMMAND_PROTOCOL_VERSION = 1
+MAX_COMMAND_ATTACHMENT_BYTES = 50 * 1024 * 1024
 ACTIVE_COMMAND_SOCKET = None
 COMMAND_TIMEOUT_TASKS = {}
 
@@ -598,6 +678,8 @@ async def create_command(data: CommandCreateModel, x_server_key: str = Header(No
         if not metadata:
             raise HTTPException(status_code=404, detail=f"UPLOAD_NOT_FOUND:{upload_id}")
         attachment_records.append(metadata)
+    if sum(item["size"] for item in attachment_records) > MAX_COMMAND_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=413, detail="COMMAND_ATTACHMENTS_TOO_LARGE")
     try:
         task = await COMMAND_MANAGER.submit(
             prompt=data.prompt,

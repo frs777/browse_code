@@ -10,7 +10,7 @@ import platform
 import subprocess
 import webbrowser
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 from pathlib import Path
 
@@ -304,6 +304,79 @@ def upload_file(file_path, *, api_url=None, api_key=None, timeout=60):
         raise RuntimeError("BC API returned an invalid upload response.") from error
 
 
+def download_artifact(
+    artifact_id,
+    *,
+    api_url=None,
+    api_key=None,
+    output_path=None,
+    overwrite=False,
+    timeout=60,
+):
+    """Download one generated artifact without silently overwriting local files."""
+    base_url = (api_url or os.environ.get("BC_API_URL") or f"http://{HOST}:{PORT}").rstrip("/")
+    request = Request(
+        base_url + f"/api/v1/artifacts/{artifact_id}",
+        headers={
+            "X-Server-Key": load_server_key(api_key),
+            "Accept": "*/*",
+        },
+        method="GET",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            content = response.read(25 * 1024 * 1024 + 1)
+            disposition = response.headers.get("Content-Disposition", "")
+    except HTTPError as error:
+        try:
+            details = json.loads(error.read().decode("utf-8"))
+            message = details.get("detail", details)
+        except Exception:
+            message = error.reason
+        raise RuntimeError(f"Artifact download failed with HTTP {error.code}: {message}") from error
+    except URLError as error:
+        raise RuntimeError(f"Cannot connect to BC API at {base_url}: {error.reason}") from error
+
+    if len(content) > 25 * 1024 * 1024:
+        raise RuntimeError("Downloaded artifact exceeds the 25 MiB limit.")
+
+    filename = None
+    if "filename*=" in disposition:
+        encoded_name = disposition.split("filename*=", 1)[1].split(";", 1)[0].strip().strip('"')
+        if "''" in encoded_name:
+            filename = unquote(encoded_name.split("''", 1)[1])
+    if not filename and "filename=" in disposition:
+        filename = disposition.split("filename=", 1)[1].split(";", 1)[0].strip().strip('"')
+    if filename:
+        filename = Path(filename.replace("\\", "/")).name
+    target = Path(output_path).expanduser() if output_path else Path(filename or f"{artifact_id}.bin")
+
+    if target.exists() and not overwrite:
+        raise RuntimeError(f"Output file already exists: {target}. Use --overwrite to replace it.")
+    if not target.parent.is_dir():
+        raise RuntimeError(f"Output directory does not exist: {target.parent}")
+
+    temporary = target.with_name(target.name + ".bc-download-" + uuid.uuid4().hex + ".part")
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(content)
+        if overwrite:
+            os.replace(temporary, target)
+        else:
+            os.link(temporary, target)
+            temporary.unlink()
+    except FileExistsError as error:
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError(f"Output file already exists: {target}. Use --overwrite to replace it.") from error
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError(f"Could not write artifact to {target}: {error}") from error
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="BC",
@@ -346,6 +419,19 @@ def build_parser():
     cancel_parser = subparsers.add_parser("cancel", help="Cancel a queued or active command.")
     add_connection_options(cancel_parser)
     cancel_parser.add_argument("command_id")
+
+    artifacts_parser = subparsers.add_parser("artifacts", help="List or download generated artifacts.")
+    artifact_subparsers = artifacts_parser.add_subparsers(dest="artifact_action", required=True)
+
+    artifacts_list_parser = artifact_subparsers.add_parser("list", help="List generated artifacts.")
+    add_connection_options(artifacts_list_parser)
+    artifacts_list_parser.add_argument("--task", default=None, help="Filter by command task ID.")
+
+    artifacts_download_parser = artifact_subparsers.add_parser("download", help="Download one artifact.")
+    add_connection_options(artifacts_download_parser)
+    artifacts_download_parser.add_argument("artifact_id")
+    artifacts_download_parser.add_argument("--output", default=None, help="Output file path.")
+    artifacts_download_parser.add_argument("--overwrite", action="store_true", help="Allow replacing an existing output file.")
 
     return parser
 
@@ -390,6 +476,19 @@ def wait_for_command(command_id, *, wait_timeout=1800, interval=1.0, api_url=Non
             console.print(f"[red]Wait timeout expired for task {command_id}; the task may still be running.[/red]")
             return 2
         time.sleep(max(0.1, interval))
+
+
+def print_artifact(artifact):
+    console.print(f"[bold]{artifact.get('name', 'unnamed artifact')}[/bold]")
+    console.print(f"  ID: {artifact.get('artifact_id', '?')}")
+    console.print(f"  MIME: {artifact.get('mime_type', 'unknown')}")
+    console.print(f"  Size: {artifact.get('size', 0)} bytes")
+    if artifact.get("relative_path"):
+        console.print(f"  Workspace path: {artifact['relative_path']}")
+    if artifact.get("command_id"):
+        console.print(f"  Task: {artifact['command_id']}")
+    if artifact.get("request_id"):
+        console.print(f"  Request ID: {artifact['request_id']}")
 
 
 def run_cli_command(args):
@@ -461,6 +560,35 @@ def run_cli_command(args):
         )
         print_task(task)
         return 0
+
+    if args.command == "artifacts":
+        if args.artifact_action == "list":
+            path = "/api/v1/artifacts"
+            if args.task:
+                path += "?command_id=" + quote(args.task, safe="")
+            result = api_request(
+                "GET",
+                path,
+                api_url=args.api_url,
+                api_key=args.api_key,
+            )
+            artifacts = result.get("artifacts") or []
+            if not artifacts:
+                console.print("[dim]No generated artifacts found.[/dim]")
+            for artifact in artifacts:
+                print_artifact(artifact)
+            return 0
+
+        if args.artifact_action == "download":
+            target = download_artifact(
+                args.artifact_id,
+                api_url=args.api_url,
+                api_key=args.api_key,
+                output_path=args.output,
+                overwrite=args.overwrite,
+            )
+            console.print(f"[green]Downloaded artifact:[/green] {target}")
+            return 0
 
     return run_server()
 

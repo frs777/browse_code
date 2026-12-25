@@ -463,6 +463,128 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     return true;
 });
+function scheduleExternalCommandCompletion(command) {
+    if (!command || command.completionTimer) return;
+    command.completionTimer = setTimeout(() => {
+        if (activeExternalCommand !== command) return;
+        command.artifactWindowElapsed = true;
+        maybeFinalizeExternalCommand();
+    }, 5000);
+}
+
+function markExternalCommandResponseReady(text) {
+    const command = activeExternalCommand;
+    if (!command || command.responseReady) return;
+    command.responseReady = true;
+    command.responseText = String(text || "");
+    scheduleExternalCommandCompletion(command);
+}
+
+function maybeFinalizeExternalCommand() {
+    const command = activeExternalCommand;
+    if (
+        !command ||
+        !command.responseReady ||
+        !command.artifactWindowElapsed ||
+        command.pendingArtifacts > 0
+    ) {
+        return;
+    }
+    sendCommandEvent("event.generation_completed", command.id, {
+        text: command.responseText,
+        artifacts: command.artifacts
+    });
+    activeExternalCommand = null;
+}
+
+function maybeMarkImageOnlyResponseReady() {
+    const command = activeExternalCommand;
+    if (!command || command.responseReady || !command.generationStarted) return;
+    if (isGenerationActive() || isInjectingQueue || messageQueue.length > 0) return;
+
+    const containers = Array.from(document.querySelectorAll(PLATFORM.responseContainer))
+        .filter(element => element.offsetWidth > 0 && element.offsetHeight > 0);
+    const latest = containers[containers.length - 1];
+    if (!latest) return;
+    const responseNode = latest.closest("model-response") || latest;
+    const text = getModelResponseText(responseNode);
+    const hasNewImage = Array.from(responseNode.querySelectorAll("img")).some(image => {
+        const source = image.currentSrc || image.src;
+        return !command.imageSourcesAtStart.has(source) && isAgentGenerated(image);
+    });
+    const hasNewSvg = Array.from(responseNode.querySelectorAll("svg")).some(svg => {
+        const rect = svg.getBoundingClientRect();
+        return !command.svgNodesAtStart.has(svg) &&
+            rect.width > 0 &&
+            rect.height > 0 &&
+            isAgentGenerated(svg);
+    });
+    const hasArtifactEvidence = hasNewImage || hasNewSvg ||
+        command.artifacts.length > 0 || command.pendingArtifacts > 0;
+    if (!text && !hasArtifactEvidence) return;
+
+    isWaitingForLLM = false;
+    markExternalCommandResponseReady(text);
+}
+
+function saveGeneratedImage(base64) {
+    if (!sessionToken || !serverKey) {
+        return Promise.reject(new Error("Image save requires an active server key and session."));
+    }
+
+    const command = activeExternalCommand && activeExternalCommand.generationStarted
+        ? activeExternalCommand
+        : null;
+    if (command) command.pendingArtifacts++;
+
+    const payload = { base64 };
+    if (command) {
+        payload.command_id = command.id;
+        payload.request_id = command.requestId;
+    }
+
+    return localFetch(`${LOCAL_SERVER}/extension/save-image`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "X-Session-Token": sessionToken,
+            "X-Server-Key": serverKey
+        },
+        body: JSON.stringify(payload),
+        signal: command && command.abortController ? command.abortController.signal : undefined
+    }).then(async response => {
+        const data = await response.json();
+        if (!response.ok || data.status !== "ok" || !data.artifact) {
+            throw new Error(data.detail || data.message || "Image artifact was not saved.");
+        }
+        if (command) {
+            command.artifacts.push(data.artifact);
+            sendCommandEvent("event.artifact", command.id, { artifact: data.artifact });
+        } else {
+            messageQueue.push(
+                `[System - Image Saved]: An image was saved to: ${data.path}. Artifact ID: ${data.artifact.artifact_id}`
+            );
+        }
+        return data;
+    }).catch(error => {
+        if (command && activeExternalCommand === command) {
+            sendCommandEvent("event.command_failed", command.id, {
+                code: "ARTIFACT_SAVE_FAILED",
+                message: error.message || "Generated image could not be saved."
+            });
+            activeExternalCommand = null;
+        } else {
+            console.error("Generated image save failed:", error);
+        }
+        throw error;
+    }).finally(() => {
+        if (command) {
+            command.pendingArtifacts = Math.max(0, command.pendingArtifacts - 1);
+            if (activeExternalCommand === command) maybeFinalizeExternalCommand();
+        }
+    });
+}
+
 // Listen for messages from iframes (e.g. Claude MCP sandbox)
 window.addEventListener('message', (event) => {
     if (event.data && event.data.type === 'AGENT_BRIDGE_IMAGE_SAVED') {
@@ -470,23 +592,30 @@ window.addEventListener('message', (event) => {
             messageQueue.push(event.data.message);
         }
     } else if (event.data && event.data.type === 'AGENT_BRIDGE_FORWARD_IMAGE') {
-        if (!sessionToken || !serverKey) return;
-        localFetch(`${LOCAL_SERVER}/extension/save-image`, {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'X-Session-Token': sessionToken,
-                'X-Server-Key': serverKey
-            },
-            body: JSON.stringify({ base64: event.data.base64 })
-        }).then(res => res.json()).then(data => {
-            if (data.status === 'ok') {
-                const msg = `[System - Image Saved]: An SVG you generated was automatically downloaded and saved to: ${data.path}\nYou can use this file path in your code if you need to.`;
-                messageQueue.push(msg);
-            }
-        }).catch(err => console.error(err));
+        saveGeneratedImage(event.data.base64).catch(() => {});
     }
 });
+
+function hasPendingComposerAttachments() {
+    const editor = document.querySelector(PLATFORM.inputBox);
+    const root = editor
+        ? (editor.closest(".text-input-field-main-area") || editor.parentElement?.parentElement?.parentElement)
+        : null;
+    if (!root) return false;
+
+    const previews = Array.from(root.querySelectorAll(
+        'mat-chip, [class*="file-preview"], [class*="attachment-chip"], [data-test-id*="file-preview"], [data-testid*="file-preview"]'
+    )).filter(element => {
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    });
+    const blobImages = Array.from(root.querySelectorAll('img[src^="blob:"], img[src^="data:"]'))
+        .filter(image => {
+            const rect = image.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+        });
+    return previews.length > 0 || blobImages.length > 0;
+}
 
 async function waitForCommandIdle(commandId, timeoutMs) {
     const startedAt = Date.now();
@@ -503,6 +632,9 @@ async function waitForCommandIdle(commandId, timeoutMs) {
 
         if (editorText && editorText.trim()) {
             return { ready: false, code: "COMPOSER_NOT_EMPTY", message: "The Gemini composer contains unsent user text." };
+        }
+        if (hasPendingComposerAttachments()) {
+            return { ready: false, code: "COMPOSER_HAS_ATTACHMENTS", message: "The Gemini composer already contains an unsent file attachment." };
         }
         if (
             !isGenerationActive() &&
@@ -551,22 +683,24 @@ function getGeminiAttachmentEvidence() {
     };
 }
 
-async function waitForGeminiAttachment(filename, baseline, timeoutMs = 30000, shouldAbort = () => false) {
+async function waitForGeminiAttachments(filenames, baseline, timeoutMs = 30000, shouldAbort = () => false) {
     const startedAt = Date.now();
+    const filenameAlreadyVisible = filenames.some(filename =>
+        baseline.labels.some(label =>
+            String(label).toLowerCase().includes(String(filename).toLowerCase())
+        )
+    );
+
     while (Date.now() - startedAt < timeoutMs) {
         if (shouldAbort()) return false;
         const current = getGeminiAttachmentEvidence();
         const newLabels = current.labels.filter(label =>
             !baseline.labels.includes(label)
         );
-        const filenameAlreadyVisible = baseline.labels.some(label =>
-            String(label).toLowerCase().includes(String(filename).toLowerCase())
-        );
-        const accepted = COMMAND_PROTOCOL.hasAttachmentEvidence({
-            filename,
+        const accepted = COMMAND_PROTOCOL.hasAttachmentBatchEvidence({
+            filenames,
             labels: filenameAlreadyVisible ? [] : newLabels,
-            previewCountDelta: current.previewCount - baseline.previewCount,
-            expectedCount: 1
+            previewCountDelta: current.previewCount - baseline.previewCount
         });
         if (accepted) {
             await new Promise(resolve => setTimeout(resolve, 750));
@@ -574,11 +708,10 @@ async function waitForGeminiAttachment(filename, baseline, timeoutMs = 30000, sh
             const stableLabels = stable.labels.filter(label =>
                 !baseline.labels.includes(label)
             );
-            if (COMMAND_PROTOCOL.hasAttachmentEvidence({
-                filename,
+            if (COMMAND_PROTOCOL.hasAttachmentBatchEvidence({
+                filenames,
                 labels: filenameAlreadyVisible ? [] : stableLabels,
-                previewCountDelta: stable.previewCount - baseline.previewCount,
-                expectedCount: 1
+                previewCountDelta: stable.previewCount - baseline.previewCount
             })) {
                 return true;
             }
@@ -596,6 +729,7 @@ async function attachGeminiFiles(command, shouldAbort = () => false, signal = un
         throw error;
     }
 
+    const groups = new Map();
     for (const attachment of command.attachments) {
         if (shouldAbort()) {
             const error = new Error("Command was cancelled during attachment transfer.");
@@ -648,35 +782,57 @@ async function attachGeminiFiles(command, shouldAbort = () => false, signal = un
             throw error;
         }
 
-        if (shouldAbort()) {
-            const error = new Error("Command was cancelled before the attachment was added to Gemini.");
-            error.code = "CANCELLED";
-            throw error;
-        }
-        const baseline = getGeminiAttachmentEvidence();
-        const transfer = new DataTransfer();
-        transfer.items.add(file);
-        try {
-            input.files = transfer.files;
-        } catch (cause) {
-            const error = new Error("The Gemini file input rejected the selected file.");
-            error.code = "GEMINI_FILE_INPUT_REJECTED";
-            error.cause = cause;
-            throw error;
-        }
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        input.dispatchEvent(new Event("change", { bubbles: true }));
+        const acceptKey = input.accept || input.id || file.type;
+        if (!groups.has(acceptKey)) groups.set(acceptKey, { files: [], firstFile: file });
+        groups.get(acceptKey).files.push(file);
+    }
 
-        const accepted = await waitForGeminiAttachment(file.name, baseline, 30000, shouldAbort);
+    for (const group of groups.values()) {
         if (shouldAbort()) {
-            const error = new Error("Command was cancelled while waiting for Gemini to accept the attachment.");
+            const error = new Error("Command was cancelled before the attachment batch was added.");
             error.code = "CANCELLED";
             throw error;
         }
-        if (!accepted) {
-            const error = new Error("Gemini did not show a visible attachment preview for " + file.name + "; the prompt was not sent.");
-            error.code = "GEMINI_ATTACHMENT_NOT_CONFIRMED";
+        const input = COMMAND_PROTOCOL.findFileInput(
+            Array.from(document.querySelectorAll('input[type="file"]')),
+            { name: group.firstFile.name, mimeType: group.firstFile.type }
+        );
+        if (!input) {
+            const error = new Error("Gemini's file input changed before the attachment batch could be added.");
+            error.code = "GEMINI_FILE_INPUT_NOT_FOUND";
             throw error;
+        }
+
+        const batches = input.multiple ? [group.files] : group.files.map(file => [file]);
+        for (const batch of batches) {
+            const baseline = getGeminiAttachmentEvidence();
+            const transfer = new DataTransfer();
+            for (const file of batch) transfer.items.add(file);
+            try {
+                input.files = transfer.files;
+            } catch (cause) {
+                const error = new Error("The Gemini file input rejected the selected file batch.");
+                error.code = "GEMINI_FILE_INPUT_REJECTED";
+                error.cause = cause;
+                throw error;
+            }
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+
+            const filenames = batch.map(file => file.name);
+            const accepted = await waitForGeminiAttachments(filenames, baseline, 30000, shouldAbort);
+            if (shouldAbort()) {
+                const error = new Error("Command was cancelled while waiting for Gemini to accept the attachments.");
+                error.code = "CANCELLED";
+                throw error;
+            }
+            if (!accepted) {
+                const error = new Error(
+                    "Gemini did not show visible attachment previews for: " + filenames.join(", ") + "; the prompt was not sent."
+                );
+                error.code = "GEMINI_ATTACHMENT_NOT_CONFIRMED";
+                throw error;
+            }
         }
     }
 }
@@ -716,7 +872,16 @@ async function handleExternalCommand(command) {
         activeExternalCommand = {
             id: command.id,
             requestId: command.request_id,
-            abortController: new AbortController()
+            abortController: new AbortController(),
+            pendingArtifacts: 0,
+            artifacts: [],
+            responseReady: false,
+            artifactWindowElapsed: false,
+            responseText: "",
+            completionTimer: null,
+            generationStarted: false,
+            imageSourcesAtStart: new Set(),
+            svgNodesAtStart: new WeakSet()
         };
         pendingExternalCommand = null;
         sendCommandEvent("event.command_accepted", command.id);
@@ -730,12 +895,20 @@ async function handleExternalCommand(command) {
             );
         }
 
+        activeExternalCommand.imageSourcesAtStart = new Set(
+            Array.from(document.querySelectorAll("img")).map(image => image.currentSrc || image.src)
+        );
+        activeExternalCommand.svgNodesAtStart = new WeakSet(
+            Array.from(document.querySelectorAll("svg"))
+        );
         const sent = await injectAndSend(command.prompt, {
             shouldAbort: () => !activeExternalCommand || activeExternalCommand.id !== command.id
         });
         if (!sent) {
             throw new Error("Gemini did not confirm that the prompt was sent.");
         }
+        if (!activeExternalCommand || activeExternalCommand.id !== command.id) return;
+        activeExternalCommand.generationStarted = true;
         sendCommandEvent("event.generation_started", command.id);
     } catch (error) {
         const wasCancelled = error.code === "CANCELLED" ||
@@ -1219,11 +1392,7 @@ function trackResponse(initialText, responseContainer) {
 
         if (parsed.kind === "none") {
             if (activeExternalCommand) {
-                sendCommandEvent("event.generation_completed", activeExternalCommand.id, {
-                    text: currentText,
-                    artifacts: []
-                });
-                activeExternalCommand = null;
+                markExternalCommandResponseReady(currentText);
             } else {
                 maybeQueueRepeatedExecutionNudge(responseContainer);
             }
@@ -1352,9 +1521,19 @@ setInterval(() => {
     try {
         const images = document.querySelectorAll('img');
         for (const img of images) {
+            const imageSource = img.currentSrc || img.src;
+            if (activeExternalCommand && !activeExternalCommand.generationStarted) continue;
+            if (
+                activeExternalCommand &&
+                activeExternalCommand.imageSourcesAtStart &&
+                activeExternalCommand.imageSourcesAtStart.has(imageSource)
+            ) {
+                img.dataset.agentProcessedSrc = img.src;
+                continue;
+            }
             if (img.dataset.agentProcessedSrc === img.src) continue;
             img.dataset.agentProcessedSrc = img.src;
-            
+
             // Filter out UI icons, avatars, and SVGs
             if (img.src.includes('.svg') || img.src.includes('avatar') || img.src.includes('favicon') || img.src.includes('logo')) continue;
             
@@ -1371,20 +1550,7 @@ setInterval(() => {
                     if (window !== window.top) {
                         window.parent.postMessage({ type: 'AGENT_BRIDGE_FORWARD_IMAGE', base64: base64 }, '*');
                     } else {
-                        if (!sessionToken || !serverKey) return;
-                        localFetch(`${LOCAL_SERVER}/extension/save-image`, {
-                            method: 'POST',
-                            headers: { 
-                                'Content-Type': 'application/json',
-                                'X-Session-Token': sessionToken,
-                                'X-Server-Key': serverKey
-                            },
-                            body: JSON.stringify({ base64: base64 })
-                        }).then(res => res.json()).then(data => {
-                            if (data.status === 'ok') {
-                                messageQueue.push(`[System - Image Saved]: An image you generated was automatically downloaded and saved to: ${data.path}\nYou can use this file path in your code if you need to.`);
-                            }
-                        }).catch(err => console.error(err));
+                        saveGeneratedImage(base64).catch(() => {});
                     }
                 };
 
@@ -1418,6 +1584,11 @@ setInterval(() => {
         // Also scan for SVG elements (often generated by Claude Artifacts / MCP)
         const svgs = document.querySelectorAll('svg:not([data-agent-processed="true"])');
         for (const svg of svgs) {
+            if (activeExternalCommand && !activeExternalCommand.generationStarted) continue;
+            if (activeExternalCommand && activeExternalCommand.svgNodesAtStart && activeExternalCommand.svgNodesAtStart.has(svg)) {
+                svg.dataset.agentProcessed = "true";
+                continue;
+            }
             // Filter out UI icons and hidden SVGs before marking as processed
             if (svg.clientWidth < 100 || svg.clientHeight < 100) {
                 // If it's a tiny icon or hidden (width 0), it's a UI element. Mark and skip.
@@ -1442,23 +1613,10 @@ setInterval(() => {
             if (window !== window.top) {
                 window.parent.postMessage({ type: 'AGENT_BRIDGE_FORWARD_IMAGE', base64: base64 }, '*');
             } else {
-                if (!sessionToken || !serverKey) return;
-                localFetch(`${LOCAL_SERVER}/extension/save-image`, {
-                    method: 'POST',
-                    headers: { 
-                        'Content-Type': 'application/json',
-                        'X-Session-Token': sessionToken,
-                        'X-Server-Key': serverKey
-                    },
-                    body: JSON.stringify({ base64: base64 })
-                }).then(res => res.json()).then(data => {
-                    if (data.status === 'ok') {
-                        const msg = `[System - Image Saved]: An SVG you generated was automatically downloaded and saved to: ${data.path}\nYou can use this file path in your code if you need to.`;
-                        messageQueue.push(msg);
-                    }
-                }).catch(err => console.warn(err));
+                saveGeneratedImage(base64).catch(() => {});
             }
         }
+        maybeMarkImageOnlyResponseReady();
     } catch (err) {
         console.warn("Image processing error", err);
     }

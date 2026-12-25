@@ -109,13 +109,27 @@
         return Number(previewCountDelta) >= Number(expectedCount);
     }
 
+    function hasAttachmentBatchEvidence({ filenames = [], labels = [], previewCountDelta = 0 }) {
+        const targets = filenames.map(name => String(name || "").toLowerCase()).filter(Boolean);
+        if (!targets.length) return false;
+        const uniqueTargets = new Set(targets);
+        if (uniqueTargets.size !== targets.length) {
+            return Number(previewCountDelta) >= targets.length;
+        }
+        const allNamesVisible = targets.every(target =>
+            labels.some(label => String(label || "").toLowerCase().includes(target))
+        );
+        return allNamesVisible || Number(previewCountDelta) >= targets.length;
+    }
+
     root.BrowseCodeCommandProtocol = {
         VERSION,
         createHello,
         parseServerMessage,
         createEvent,
         findFileInput,
-        hasAttachmentEvidence
+        hasAttachmentEvidence,
+        hasAttachmentBatchEvidence
     };
 
     if (typeof module !== "undefined" && module.exports) {

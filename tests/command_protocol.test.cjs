@@ -129,3 +129,39 @@ test("requires visible attachment evidence before a file is considered accepted"
         false
     );
 });
+
+
+test("confirms a multi-file attachment batch by names or per-file preview count", () => {
+    assert.equal(
+        protocol.hasAttachmentBatchEvidence({
+            filenames: ["one.pdf", "two.txt"],
+            labels: ["one.pdf · PDF", "two.txt · TXT"],
+            previewCountDelta: 0
+        }),
+        true
+    );
+    assert.equal(
+        protocol.hasAttachmentBatchEvidence({
+            filenames: ["one.pdf", "two.txt"],
+            labels: [],
+            previewCountDelta: 2
+        }),
+        true
+    );
+    assert.equal(
+        protocol.hasAttachmentBatchEvidence({
+            filenames: ["one.pdf", "two.txt"],
+            labels: ["one.pdf · PDF"],
+            previewCountDelta: 1
+        }),
+        false
+    );
+    assert.equal(
+        protocol.hasAttachmentBatchEvidence({
+            filenames: ["same.pdf", "same.pdf"],
+            labels: ["same.pdf · PDF"],
+            previewCountDelta: 1
+        }),
+        false
+    );
+});

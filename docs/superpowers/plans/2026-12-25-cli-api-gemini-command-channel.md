@@ -1,6 +1,6 @@
 # CLI/API → Gemini Web command channel — plan architektury
 
-> Status: architektura zatwierdzona; wdrażanie etapowe. Backend managera, HTTP API, WebSocket, klient WebSocket istniejącego rozszerzenia Chrome, CLI `BC` oraz upload/transfer plików przez UI Gemini są zaimplementowane i przetestowane jednostkowo/API. Test E2E na aktywnej karcie oraz odbiór grafik jako artefaktów pozostają do wykonania.
+> Status: architektura zatwierdzona; wdrażanie etapowe. Backend managera, HTTP API, WebSocket, klient WebSocket istniejącego rozszerzenia Chrome, CLI `BC`, upload/transfer plików przez UI Gemini oraz indeksowanie/pobieranie wygenerowanych grafik jako artefaktów są zaimplementowane i przetestowane jednostkowo/API. Test E2E wszystkich przepływów na aktywnej karcie pozostaje do wykonania po aktywacji zmian.
 > Pierwszy zakres: istniejące rozszerzenie Browse Code dla Chrome + aktywna sesja Gemini Web.
 > Firefox i bezpośrednie uruchamianie agentów przez ich natywne CLI/API pozostają kolejnymi etapami.
 
@@ -13,9 +13,9 @@ Umożliwić wysyłanie poleceń, plików wejściowych i żądań generowania gra
 - BC-F ma serwer FastAPI w `browse_code/server.py`, CLI `BC` w `browse_code/cli.py` i istniejące rozszerzenie Chrome MV3.
 - Obecny przepływ jest inicjowany przez kartę: rozszerzenie wykrywa znaczniki narzędzi w odpowiedzi modelu i wywołuje `POST /extension/run-tool`.
 - Początkowo brakowało kanału backend → karta; obecnie istnieją model zadania, HTTP API, WebSocket i klient WebSocket w istniejącym rozszerzeniu Chrome. Test E2E na aktywnej karcie pozostaje do wykonania po aktywacji zmian.
-- CLI ma już podkomendy `BC send/status/wait/cancel`; obsługa plików i pobieranie artefaktów pozostają do wdrożenia.
-- Istniejący `POST /extension/save-image` zapisuje obrazy do `agent-creations`, ale nie jest jeszcze pełnym kontraktem zadania generowania grafiki.
-- `API.md` w katalogu głównym repozytorium jest obecnie plikiem nieśledzonym przez Git. Nie nadpisywać go; przy dokumentowaniu API dopisać do niego po sprawdzeniu jego bieżącej zawartości.
+- CLI ma podkomendy `BC send/status/wait/cancel`, `BC send --file` oraz `BC artifacts list/download`; ich działanie jest pokryte testami jednostkowymi i API.
+- Istniejący `POST /extension/save-image` został rozszerzony o walidację danych obrazu, korelację Command ID/Request ID i rejestrację trwałego artefaktu.
+- `API.md` w katalogu głównym jest śledzony przez Git i zawiera aktualny kontrakt HTTP, WebSocket, uploadów oraz artefaktów.
 
 ## Wnioski z projektów referencyjnych
 
@@ -196,7 +196,7 @@ CLI jest klientem HTTP tego samego API; nie implementuje osobnego transportu do 
 - Nowy `browse_code/command_protocol.py`: wersjonowanie i walidacja komunikatów.
 - Nowy moduł uploadu/artefaktów tylko jeśli obecne funkcje nie zapewniają bezpiecznego, spójnego rozwiązania.
 - **Istniejące** `browse_code/extension_chrome/manifest.json`, `background.js`, `content.js` i `popup.js`: rozszerzyć obecne pliki; nie tworzyć drugiego rozszerzenia ani konkurencyjnego zestawu skryptów.
-- `browse_code/cli.py`: wdrożone `BC send/status/wait/cancel` oraz powtarzalne `--file` jako klient HTTP; kolejne zadanie: `artifacts list/download`.
+- `browse_code/cli.py`: wdrożone `BC send/status/wait/cancel`, powtarzalne `--file` oraz `artifacts list/download` jako klient HTTP.
 - `API.md`: uzupełnić istniejącą dokumentację po zachowaniu jej treści; dodać endpointy, przykłady curl/CLI, upload, limity, stany, błędy, autoryzację i artefakty.
 - Testy jednostkowe managera/protokołu, API/uploadu, WebSocket, CLI i E2E na żywym Gemini w Chrome.
 
@@ -208,8 +208,8 @@ CLI jest klientem HTTP tego samego API; nie implementuje osobnego transportu do 
 4. **HTTP API i upload** — wdrożone: tworzenie zadań, upload multipart, walidacja MIME/rozmiaru, odczyt pliku przez autoryzowaną sesję i retencja.
 5. **CLI** — wdrożone: `BC send/status/wait/cancel`, `--file` i oczekiwanie na wynik.
 6. **Załączniki Gemini** — wdrożona obsługa przez input file w istniejącym UI; kod wymaga jeszcze E2E na aktywnej karcie, aby potwierdzić zachowanie obecnej wersji Gemini.
-7. **Grafika** — do wykonania: wykrywanie nowego obrazu wygenerowanego w ramach zadania i zapis jako artefaktu.
-8. **E2E i dokumentacja** — do wykonania: aktywacja Chrome/backendu, test tekstu i plików na żywym Gemini, następnie grafika i pełna korelacja Request ID.
+7. **Grafika** — wdrożone: wykrywanie nowych obrazów po rozpoczęciu generowania, odróżnianie ich od obrazów wejściowych i istniejących, zapis w `agent-creations`, trwały indeks metadanych, Command ID/Request ID, `BC artifacts list/download`.
+8. **E2E i dokumentacja** — do wykonania: aktywacja Chrome/backendu, test tekstu, plików i generowania grafiki na żywym Gemini oraz potwierdzenie korelacji Request ID w sieci.
 
 Każda logiczna zmiana: kod → testy → osobny commit → wpis dokumentacji w tym samym commicie. Nie commitować cudzych/niepowiązanych zmian. Commit nie oznacza push, publikacji, restartu ani wdrożenia.
 

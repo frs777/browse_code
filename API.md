@@ -86,7 +86,7 @@ Backend uznaje rozszerzenie za połączone przez 10 sekund od ostatniego zaakcep
 
 ### 4.3 `POST /extension/save-image`
 
-Zapisuje obraz wygenerowany w rozmowie do katalogu `agent-creations` wewnątrz workspace.
+Zapisuje nowo wygenerowany obraz do katalogu `agent-creations` wewnątrz workspace i rejestruje go jako artefakt.
 
 **Nagłówki**
 - `X-Server-Key`
@@ -95,17 +95,34 @@ Zapisuje obraz wygenerowany w rozmowie do katalogu `agent-creations` wewnątrz w
 
 **Body**
 ```json
-{ "base64": "data:image/png;base64,..." }
+{
+  "base64": "data:image/png;base64,...",
+  "command_id": "optional-command-id",
+  "request_id": "optional-request-id"
+}
 ```
 
-Pole `base64` ma zawierać data URI z częścią nagłówkową i zakodowanymi danymi. Rozszerzenie pliku jest wybierane na podstawie nagłówka data URI (png, jpg, webp lub svg).
+Pole `base64` musi zawierać data URI. Obsługiwane są PNG, JPEG, WEBP, GIF oraz SVG z podstawową kontrolą zawartości. Dla artefaktu przypisanego do zadania wymagane są zgodne `command_id` i `request_id`; błędna korelacja zwraca HTTP 409.
 
 **Odpowiedź powodzenia**
 ```json
-{ "status": "ok", "path": "agent-creations/generated_<id>.png" }
+{
+  "status": "ok",
+  "path": "agent-creations/generated_<id>.png",
+  "artifact": {
+    "artifact_id": "<uuid>",
+    "name": "generated_<id>.png",
+    "mime_type": "image/png",
+    "size": 12345,
+    "sha256": "<sha256>",
+    "command_id": "<optional-id>",
+    "request_id": "<optional-id>",
+    "download_url": "/api/v1/artifacts/<uuid>"
+  }
+}
 ```
 
-**Uwaga:** wyjątki wewnątrz zapisu obrazu są przechwytywane i zwracane jako `{ "status": "error", "message": "..." }`; w tej ścieżce kod nie ustawia odpowiedniego statusu HTTP błędu. Klient powinien sprawdzać pole `status`, a nie tylko `response.ok`.
+Nieprawidłowe data URI lub base64 zwraca HTTP 400, nieobsługiwany MIME lub niezgodność MIME z zawartością — HTTP 415, a przekroczenie limitu 25 MiB — HTTP 413.
 
 ### 4.4 `POST /set-workspace`
 
@@ -240,6 +257,7 @@ Dostępne podkomendy:
 - `BC send --new-chat "prompt"` — jawnie rozpoczyna nową rozmowę;
 - `BC send --no-wait "prompt"` — zwraca ID zadania bez oczekiwania;
 - `BC status <id>`, `BC wait <id>`, `BC cancel <id>` — odczyt, oczekiwanie i anulowanie.
+- `BC artifacts list [--task ID]`, `BC artifacts download ID [--output PATH]` — przegląd i pobieranie wygenerowanych grafik.
 
 Klucz API jest odczytywany z `~/.browse_code_key` lub zmiennej środowiskowej `BC_API_KEY`; nie jest umieszczany w URL ani automatycznie wypisywany przez klienta. Adres API można ustawić przez `BC_API_URL` lub opcję `--api-url`.
 
@@ -326,7 +344,7 @@ Rozszerzenie pobiera bajty przez `GET /api/v1/uploads/{upload_id}/content`, wyma
 
 Aktualne limity:
 - maksymalnie 25 MiB na plik;
-- maksymalnie 10 załączników w jednym zadaniu;
+- maksymalnie 10 załączników i łącznie 50 MiB w jednym zadaniu;
 - retencja uploadu: 1 godzina;
 - typy obejmują PDF, popularne formaty tekstowe/kodu, DOC/DOCX/ODT, XLS/XLSX, PPTX, ZIP oraz PNG/JPEG/WEBP/GIF;
 - typ jest weryfikowany na podstawie zawartości, a deklarowany MIME jest porównywany z wykrytym typem;
@@ -338,6 +356,14 @@ Aktualne limity:
 - `POST /api/v1/commands/{id}/cancel` — anuluje zadanie; jeśli rozszerzenie jest połączone, backend wysyła również komunikat `command.cancel`.
 
 Oba endpointy wymagają `X-Server-Key`. Nieznany identyfikator zwraca HTTP 404.
+
+### 10.2.1 Artefakty
+
+- `GET /api/v1/artifacts?command_id={id}` — lista artefaktów; filtr po zadaniu jest opcjonalny.
+- `GET /api/v1/artifacts/{artifact_id}` — pobranie pliku jako załącznika; wymagany `X-Server-Key`.
+
+Wygenerowane obrazy są zapisywane w `agent-creations/`. Metadane zawierają Artifact ID, nazwę, MIME, rozmiar, SHA-256, datę, Command ID i Request ID. Indeks jest utrwalany w ukrytym katalogu `agent-creations/.bc-artifacts/`, więc lista pozostaje dostępna po restarcie serwera. Pliki są zapisywane z uprawnieniami 0600; endpoint pobierania wymusza `X-Content-Type-Options: nosniff` i nagłówek `Content-Disposition: attachment`.
+Rozszerzenie utrzymuje zadanie aktywne przez maksymalnie 5 sekund po rozpoznaniu końcowej odpowiedzi tekstowej, aby wykryć obraz wygenerowany asynchronicznie i poczekać na zakończenie zapisu artefaktu. Oczekiwanie wydłuża się, jeśli zapis obrazu nadal trwa.
 
 ### 10.3 WebSocket rozszerzenia
 
@@ -381,4 +407,4 @@ Możliwe stany końcowe: `completed`, `failed`, `timeout`, `cancelled`. Nie każ
 - Timeout zadania domyślnie 240 sekund, dozwolony zakres 5–1800 sekund.
 - Backend kanału poleceń, klient WebSocket istniejącego rozszerzenia Chrome oraz CLI `BC send/status/wait/cancel` są zaimplementowane. Automatyczne połączenie następuje po inicjalizacji/wznowieniu sesji; tekst i załączniki są obsługiwane przez UI Gemini. Nie wykonano jeszcze testu E2E na żywej karcie po aktywacji zmian.
 - Uploady są procesowo rejestrowane; po restarcie ich identyfikatory wygasają. Pliki nie są usuwane z workspace, ponieważ są przechowywane w osobnym katalogu tymczasowym.
-- Odbiór wygenerowanych grafik jako artefaktów oraz komendy `BC artifacts list/download` pozostają kolejnymi etapami.
+- Wykrywanie obrazów po zakończeniu generowania, zapis w `agent-creations`, korelacja Command ID/Request ID, trwały indeks metadanych i komendy `BC artifacts list/download` są zaimplementowane. Nie wykonano jeszcze testu E2E generowania grafiki na aktywnej karcie.

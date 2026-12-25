@@ -1,3 +1,5 @@
+import pytest
+
 from browse_code import cli
 
 
@@ -139,3 +141,66 @@ def test_upload_file_sends_multipart_body_and_server_key(monkeypatch, tmp_path):
     assert b'filename="za.txt"' in request.data
     assert "Zażółć".encode() in request.data
     assert result["upload_id"] == "upload-1"
+
+
+def test_artifacts_parser_supports_list_filter_and_download_options():
+    parser = cli.build_parser()
+
+    listing = parser.parse_args(["artifacts", "list", "--task", "task-1"])
+    assert listing.command == "artifacts"
+    assert listing.artifact_action == "list"
+    assert listing.task == "task-1"
+
+    download = parser.parse_args([
+        "artifacts", "download", "artifact-1", "--output", "result.png", "--overwrite"
+    ])
+    assert download.artifact_action == "download"
+    assert download.artifact_id == "artifact-1"
+    assert download.output == "result.png"
+    assert download.overwrite is True
+
+
+def test_artifacts_list_queries_api_with_optional_task_filter(monkeypatch):
+    calls = []
+
+    def fake_request(method, path, **kwargs):
+        calls.append((method, path))
+        return {"artifacts": [], "count": 0}
+
+    monkeypatch.setattr(cli, "api_request", fake_request)
+
+    assert cli.main(["artifacts", "list", "--task", "task-1"]) == 0
+    assert calls == [("GET", "/api/v1/artifacts?command_id=task-1")]
+
+
+def test_download_artifact_writes_binary_without_overwriting_existing_file(monkeypatch, tmp_path):
+    class FakeResponse:
+        headers = {"Content-Disposition": 'attachment; filename="generated.png"'}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit=-1):
+            return b"PNG-CONTENT"
+
+    monkeypatch.setattr(cli, "load_server_key", lambda _key=None: "local-key")
+    monkeypatch.setattr(cli, "urlopen", lambda *_args, **_kwargs: FakeResponse())
+
+    target = cli.download_artifact(
+        "artifact-1",
+        api_url="http://127.0.0.1:5505",
+        output_path=tmp_path / "result.png",
+    )
+
+    assert target == tmp_path / "result.png"
+    assert target.read_bytes() == b"PNG-CONTENT"
+
+    with pytest.raises(RuntimeError, match="already exists"):
+        cli.download_artifact(
+            "artifact-1",
+            api_url="http://127.0.0.1:5505",
+            output_path=target,
+        )

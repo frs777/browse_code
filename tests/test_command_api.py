@@ -344,3 +344,159 @@ def test_websocket_rejects_untrusted_origins(client):
     ) as websocket:
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_json()
+
+
+def test_generated_image_is_saved_as_persistent_command_artifact(client, monkeypatch, tmp_path):
+    import base64
+
+    test_client, _ = client
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(server, "WORKSPACE_DIR", str(workspace))
+    headers = {"X-Server-Key": server.SERVER_AUTH_KEY}
+    created = test_client.post(
+        "/api/v1/commands",
+        headers=headers,
+        json={"prompt": "Generate a simple icon"},
+    )
+    task = created.json()
+    token = "artifact-save-session"
+    server.ACTIVE_SESSION_TOKENS.add(token)
+
+    png = b"\x89PNG\r\n\x1a\n" + b"test-image-bytes"
+    data_uri = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    try:
+        saved = test_client.post(
+            "/extension/save-image",
+            headers={**headers, "X-Session-Token": token},
+            json={
+                "base64": data_uri,
+                "command_id": task["id"],
+                "request_id": task["request_id"],
+            },
+        )
+
+        assert saved.status_code == 200
+        artifact = saved.json()["artifact"]
+        assert artifact["mime_type"] == "image/png"
+        assert artifact["command_id"] == task["id"]
+
+        status = test_client.get(f"/api/v1/commands/{task['id']}", headers=headers)
+        assert status.json()["artifacts"][0]["artifact_id"] == artifact["artifact_id"]
+
+        listed = test_client.get(
+            "/api/v1/artifacts",
+            headers=headers,
+            params={"command_id": task["id"]},
+        )
+        assert listed.status_code == 200
+        assert listed.json()["count"] == 1
+
+        downloaded = test_client.get(
+            f"/api/v1/artifacts/{artifact['artifact_id']}",
+            headers=headers,
+        )
+        assert downloaded.status_code == 200
+        assert downloaded.content == png
+        assert "generated_" in downloaded.headers["content-disposition"]
+    finally:
+        server.ACTIVE_SESSION_TOKENS.discard(token)
+
+
+def test_generated_image_rejects_mismatched_mime_and_request_id(client, monkeypatch, tmp_path):
+    import base64
+
+    test_client, _ = client
+    monkeypatch.setattr(server, "WORKSPACE_DIR", str(tmp_path / "workspace"))
+    headers = {"X-Server-Key": server.SERVER_AUTH_KEY}
+    created = test_client.post(
+        "/api/v1/commands",
+        headers=headers,
+        json={"prompt": "Generate a picture"},
+    )
+    task = created.json()
+    token = "artifact-reject-session"
+    server.ACTIVE_SESSION_TOKENS.add(token)
+    png = b"\x89PNG\r\n\x1a\n" + b"not-jpeg"
+    try:
+        mismatch = test_client.post(
+            "/extension/save-image",
+            headers={**headers, "X-Session-Token": token},
+            json={
+                "base64": "data:image/jpeg;base64," + base64.b64encode(png).decode("ascii"),
+                "command_id": task["id"],
+                "request_id": task["request_id"],
+            },
+        )
+        assert mismatch.status_code == 415
+
+        wrong_request = test_client.post(
+            "/extension/save-image",
+            headers={**headers, "X-Session-Token": token},
+            json={
+                "base64": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+                "command_id": task["id"],
+                "request_id": "wrong-request-id",
+            },
+        )
+        assert wrong_request.status_code == 409
+    finally:
+        server.ACTIVE_SESSION_TOKENS.discard(token)
+
+
+def test_generated_image_rejects_active_svg_content(client):
+    import base64
+
+    test_client, _ = client
+    token = "artifact-svg-reject-session"
+    server.ACTIVE_SESSION_TOKENS.add(token)
+    unsafe_svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    try:
+        response = test_client.post(
+            "/extension/save-image",
+            headers={
+                "X-Server-Key": server.SERVER_AUTH_KEY,
+                "X-Session-Token": token,
+            },
+            json={
+                "base64": "data:image/svg+xml;base64," + base64.b64encode(unsafe_svg).decode("ascii")
+            },
+        )
+        assert response.status_code == 415
+
+        event_svg = b'<svg xmlns="http://www.w3.org/2000/svg" onmouseover="alert(1)"></svg>'
+        event_response = test_client.post(
+            "/extension/save-image",
+            headers={
+                "X-Server-Key": server.SERVER_AUTH_KEY,
+                "X-Session-Token": token,
+            },
+            json={
+                "base64": "data:image/svg+xml;base64," + base64.b64encode(event_svg).decode("ascii")
+            },
+        )
+        assert event_response.status_code == 415
+    finally:
+        server.ACTIVE_SESSION_TOKENS.discard(token)
+
+
+def test_create_command_rejects_attachment_batch_over_total_size_limit(client, monkeypatch):
+    test_client, _ = client
+
+    def fake_metadata(upload_id):
+        return {
+            "upload_id": upload_id,
+            "name": upload_id + ".pdf",
+            "mime_type": "application/pdf",
+            "size": 30 * 1024 * 1024,
+            "sha256": "0" * 64,
+            "created_at": "2026-12-25T00:00:00+00:00",
+            "expires_at": "2026-12-25T01:00:00+00:00",
+        }
+
+    monkeypatch.setattr(server.UPLOAD_STORE, "public_metadata", fake_metadata)
+    response = test_client.post(
+        "/api/v1/commands",
+        headers={"X-Server-Key": server.SERVER_AUTH_KEY},
+        json={"prompt": "Analyze both", "attachments": ["first", "second"]},
+    )
+    assert response.status_code == 413

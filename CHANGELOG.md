@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 - Added authenticated HTTP endpoints to create, inspect, and cancel Gemini command tasks, plus a versioned WebSocket endpoint for registering the active Gemini extension and dispatching commands.
 - Added per-command timeouts, one-extension connection enforcement, disconnect failure reporting, and artifact metadata correlation in the task lifecycle.
 - Connected the existing Chrome content script to the versioned command WebSocket; commands wait for Gemini to become idle, refuse to overwrite unsent user text, and report accepted, generating, completed, failed, and cancelled states.
+- Added the uppercase `BC` CLI entry point and `send/status/wait/cancel` commands as HTTP API clients. `BC send` waits for the task result by default; `--no-wait` returns the task ID.
 - Serialized dispatch so only one external command is active in the Gemini tab at a time; added bounded reconnect attempts without automatic replay of uncertain commands.
 
 ### Reliability

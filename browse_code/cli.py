@@ -1,9 +1,15 @@
 import os
 import sys
+import json
+import argparse
+import time
+import uuid
 import shutil
 import platform
 import subprocess
 import webbrowser
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from pathlib import Path
 
 # ── Rich TUI imports ──────────────────────────────────────
@@ -97,7 +103,7 @@ def setup_extension():
     )
 
     if not Confirm.ask("\n  Do you want to set up the extension now?", default=True):
-        console.print("  [dim]Skipped. Re-run 'bc' anytime to set it up.[/dim]")
+        console.print("  [dim]Skipped. Re-run 'BC' anytime to set it up.[/dim]")
         return False
 
     ext_chrome = data_dir / "extension_chrome"
@@ -188,7 +194,214 @@ def print_server_header():
     console.print()
 
 
-def main():
+def load_server_key(api_key=None):
+    """Read the existing local server key without creating or changing it."""
+    if api_key:
+        return api_key
+    environment_key = os.environ.get("BC_API_KEY")
+    if environment_key:
+        return environment_key
+    key_path = Path.home() / ".browse_code_key"
+    if not key_path.is_file():
+        raise RuntimeError(f"Server key not found at {key_path}. Start BC once and configure the extension first.")
+    key = key_path.read_text(encoding="utf-8").strip()
+    if not key:
+        raise RuntimeError(f"Server key file is empty: {key_path}")
+    return key
+
+
+def api_request(method, path, payload=None, *, api_url=None, api_key=None, timeout=30):
+    """Call the local BC API using the existing server key."""
+    base_url = (api_url or os.environ.get("BC_API_URL") or f"http://{HOST}:{PORT}").rstrip("/")
+    headers = {"X-Server-Key": load_server_key(api_key), "Accept": "application/json"}
+    body = None
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    request = Request(base_url + path, data=body, headers=headers, method=method.upper())
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+    except HTTPError as error:
+        try:
+            details = json.loads(error.read().decode("utf-8"))
+            message = details.get("detail", details)
+        except Exception:
+            message = error.reason
+        raise RuntimeError(f"HTTP {error.code}: {message}") from error
+    except URLError as error:
+        raise RuntimeError(f"Cannot connect to BC API at {base_url}: {error.reason}") from error
+
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise RuntimeError("BC API returned a non-JSON response.") from error
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="BC",
+        description="Browse Code command-line client and local server.",
+    )
+    subparsers = parser.add_subparsers(dest="command")
+
+    def add_connection_options(command_parser):
+        command_parser.add_argument(
+            "--api-url",
+            default=os.environ.get("BC_API_URL", f"http://{HOST}:{PORT}"),
+            help="Local BC API base URL.",
+        )
+        command_parser.add_argument(
+            "--api-key",
+            default=None,
+            help="Server key; defaults to BC_API_KEY or ~/.browse_code_key.",
+        )
+
+    send_parser = subparsers.add_parser("send", help="Send a prompt to the active Gemini tab.")
+    add_connection_options(send_parser)
+    send_parser.add_argument("--new-chat", action="store_true", help="Start a new Gemini conversation.")
+    send_parser.add_argument("--timeout", type=int, default=240, help="Gemini task timeout in seconds.")
+    send_parser.add_argument("--wait-timeout", type=int, default=None, help="Maximum time to wait for the result.")
+    send_parser.add_argument("--interval", type=float, default=1.0, help="Polling interval in seconds.")
+    send_parser.add_argument("--no-wait", action="store_true", help="Return the task ID without waiting.")
+    send_parser.add_argument("prompt", nargs="+", help="Prompt text.")
+
+    status_parser = subparsers.add_parser("status", help="Show a command's current status.")
+    add_connection_options(status_parser)
+    status_parser.add_argument("command_id")
+
+    wait_parser = subparsers.add_parser("wait", help="Wait for a command to finish.")
+    add_connection_options(wait_parser)
+    wait_parser.add_argument("--timeout", type=int, default=1800, help="Maximum wait in seconds.")
+    wait_parser.add_argument("--interval", type=float, default=1.0, help="Polling interval in seconds.")
+    wait_parser.add_argument("command_id")
+
+    cancel_parser = subparsers.add_parser("cancel", help="Cancel a queued or active command.")
+    add_connection_options(cancel_parser)
+    cancel_parser.add_argument("command_id")
+
+    return parser
+
+
+def print_task(task):
+    console.print(f"[bold]Task:[/bold] {task.get('id', '?')}")
+    console.print(f"[bold]Status:[/bold] {task.get('status', 'unknown')}")
+    if task.get("request_id"):
+        console.print(f"[dim]Request ID: {task['request_id']}[/dim]")
+    result = task.get("result") or {}
+    if result.get("text"):
+        console.print(result["text"])
+    for artifact in task.get("artifacts") or []:
+        console.print(f"[cyan]Artifact:[/cyan] {artifact.get('name') or artifact.get('artifact_id')} ({artifact.get('mime_type', 'unknown MIME')})")
+    if task.get("error"):
+        error = task["error"]
+        console.print(f"[red]{error.get('code', 'ERROR')}: {error.get('message', 'Unknown error')}[/red]")
+
+
+def wait_for_command(command_id, *, wait_timeout=1800, interval=1.0, api_url=None, api_key=None):
+    deadline = time.monotonic() + max(1, wait_timeout)
+    last_status = None
+    while True:
+        task = api_request(
+            "GET",
+            f"/api/v1/commands/{command_id}",
+            api_url=api_url,
+            api_key=api_key,
+        )
+        status = task.get("status", "unknown")
+        if status != last_status:
+            console.print(f"[dim]Task {command_id}: {status}[/dim]")
+            last_status = status
+
+        if status == "completed":
+            print_task(task)
+            return 0
+        if status in {"failed", "timeout", "cancelled"}:
+            print_task(task)
+            return 1
+        if time.monotonic() >= deadline:
+            console.print(f"[red]Wait timeout expired for task {command_id}; the task may still be running.[/red]")
+            return 2
+        time.sleep(max(0.1, interval))
+
+
+def run_cli_command(args):
+    if args.command == "send":
+        prompt = " ".join(args.prompt).strip()
+        if not prompt:
+            console.print("[red]Prompt cannot be empty.[/red]")
+            return 2
+        task = api_request(
+            "POST",
+            "/api/v1/commands",
+            {
+                "prompt": prompt,
+                "kind": "text",
+                "attachments": [],
+                "new_chat": args.new_chat,
+                "timeout_seconds": args.timeout,
+                "client_request_id": str(uuid.uuid4()),
+            },
+            api_url=args.api_url,
+            api_key=args.api_key,
+        )
+        console.print(f"[green]Accepted task:[/green] {task['id']}")
+        console.print(f"[dim]Request ID: {task.get('request_id', 'not supplied')}[/dim]")
+        if args.no_wait:
+            return 0
+        return wait_for_command(
+            task["id"],
+            wait_timeout=args.wait_timeout or max(args.timeout + 30, 300),
+            interval=args.interval,
+            api_url=args.api_url,
+            api_key=args.api_key,
+        )
+
+    if args.command == "status":
+        task = api_request(
+            "GET",
+            f"/api/v1/commands/{args.command_id}",
+            api_url=args.api_url,
+            api_key=args.api_key,
+        )
+        print_task(task)
+        return 0
+
+    if args.command == "wait":
+        return wait_for_command(
+            args.command_id,
+            wait_timeout=args.timeout,
+            interval=args.interval,
+            api_url=args.api_url,
+            api_key=args.api_key,
+        )
+
+    if args.command == "cancel":
+        task = api_request(
+            "POST",
+            f"/api/v1/commands/{args.command_id}/cancel",
+            api_url=args.api_url,
+            api_key=args.api_key,
+        )
+        print_task(task)
+        return 0
+
+    return run_server()
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        return run_cli_command(args)
+    except RuntimeError as error:
+        console.print(f"[red]{error}[/red]")
+        return 1
+
+
+def run_server():
     data_dir = get_data_dir()
     marker = data_dir / ".installed"
 
@@ -236,4 +449,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

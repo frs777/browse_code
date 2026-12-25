@@ -42,8 +42,8 @@ Most autonomous coding tools (like Claude Code, Cursor, or Devin) are **API-base
 
 Browse Code consists of two tightly integrated components:
 
-1. **A Local Python Server** (`bc`): Exposes your file system and terminal to the AI via a secure local API.
-2. **A Chrome Extension**: Injects agent capabilities and hidden tools directly into the AI chat interface, passing messages back and forth flawlessly.
+1. **A Local Python Server** (`BC`): Exposes your file system and terminal to the AI via a local API.
+2. **A Chrome Extension**: Injects agent capabilities and tools into the AI chat interface.
 
 ---
 
@@ -57,12 +57,12 @@ pip install browse-code
 ### Step 2: Run the CLI
 You can run the server from anywhere on your machine:
 ```bash
-bc
+BC
 ```
-> **Note**: If `bc` is not found, add your Python Scripts folder to PATH, or run directly via `python -m browse_code.cli`.
+> **Note**: If `BC` is not found, add your Python Scripts folder to PATH, or run directly via `python -m browse_code.cli`.
 
 ### Step 3: First-Run Extension Setup (One-Time)
-On your very first run, `bc` will guide you through a simple Chrome extension setup:
+On your very first run, `BC` will guide you through a simple Chrome extension setup:
 **For Chrome / Edge / Brave / Chromium:**
 1. It automatically extracts the extension to `~/.browse_code/extension_chrome/` and copies the path to your clipboard.
 2. It opens `chrome://extensions/` in your browser.
@@ -79,12 +79,27 @@ Press Enter in your terminal. You're done!
 ### Step 4: Start Coding Autonomously
 1. Open any supported AI chat (ChatGPT, Gemini, Claude, or HuggingFace Chat).
 2. Click the **Browse Code Bridge** extension icon (the puzzle piece) in your browser toolbar.
-3. Paste the **Authentication Key** shown in your `bc` terminal into the extension popup.
+3. Paste the **Authentication Key** shown in your `BC` terminal into the extension popup.
 4. Set your desired workspace directory in the popup.
 5. Click **Initialize Agent in Chat**.
 6. Give the AI a task (e.g., *"Build a React Native app that syncs gallery photos"*) and watch it work entirely on its own!
 
 ---
+
+## Sending prompts from the terminal
+
+After starting the local server with `BC` and initializing the existing Chrome extension in Gemini Web, you can send prompts from another terminal:
+
+```bash
+BC send "Summarize the current Gemini conversation"
+BC send --new-chat "Start a new analysis"
+BC send --no-wait "Run a longer task"
+BC status <task-id>
+BC wait <task-id>
+BC cancel <task-id>
+```
+
+`BC send` waits for the result by default. `--no-wait` returns the task ID immediately. The command-line client uses the same local HTTP API as other clients; it does not create a second browser extension or a separate Gemini session.
 
 ## Core Capabilities
 

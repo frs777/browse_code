@@ -225,20 +225,26 @@ Wyniki narzędzi są ograniczane przez `truncate_output` do 12 000 znaków.
 
 ## 6. Obecny CLI
 
-Punkt wejścia pakietu to komenda `bc`, mapowana w `setup.py` na `browse_code.cli:main`.
+Punkt wejścia pakietu to komenda `BC`, mapowana w `setup.py` na `browse_code.cli:main`. Nazwa jest celowo zapisywana wielkimi literami, aby nie kolidować z istniejącym poleceniem systemowym `bc`.
 
-Obecne `bc`:
+`BC` bez podkomendy:
 1. tworzy katalog `~/.browse_code`, jeśli go nie ma;
 2. kopiuje pliki rozszerzeń Chrome i Firefox do katalogu użytkownika;
 3. przy pierwszym uruchomieniu prowadzi przez instalację rozszerzenia;
 4. wyświetla adres serwera i klucz uwierzytelniający;
 5. uruchamia Uvicorn/FastAPI na `127.0.0.1:5505`.
 
-**Obecnie CLI nie ma komendy do wysłania promptu ani zadania do aktywnej karty.** Nie ma też parsera argumentów dla poleceń typu `bc send ...`. To oznacza, że funkcja zewnętrznego wysyłania poleceń wymaga nowej ścieżki API oraz mechanizmu dostarczenia zadania do rozszerzenia.
+Dostępne podkomendy:
+- `BC send "prompt"` — tworzy zadanie w Gemini i domyślnie czeka na wynik;
+- `BC send --new-chat "prompt"` — jawnie rozpoczyna nową rozmowę;
+- `BC send --no-wait "prompt"` — zwraca ID zadania bez oczekiwania;
+- `BC status <id>`, `BC wait <id>`, `BC cancel <id>` — odczyt, oczekiwanie i anulowanie.
+
+Klucz API jest odczytywany z `~/.browse_code_key` lub zmiennej środowiskowej `BC_API_KEY`; nie jest umieszczany w URL ani automatycznie wypisywany przez klienta. Adres API można ustawić przez `BC_API_URL` lub opcję `--api-url`.
 
 ## 7. Istotne ograniczenia i punkty audytu
 
-1. **Brak kanału backend → karta.** Aktualny przepływ jest inicjowany przez rozszerzenie po wykryciu znacznika w odpowiedzi modelu. Nie znaleziono endpointu przyjmującego zwykły prompt i dostarczającego go do aktywnej karty.
+1. **Kanał backend → karta.** Pierwotny audyt wykazał jego brak. W bieżącej implementacji istnieją HTTP API zadań i WebSocket /extension/ws, a Chrome content script rejestruje aktywną sesję Gemini i odbiera polecenia. Testy automatyczne obejmują dispatch i korelację; test E2E na aktywnej karcie pozostaje do wykonania po aktywacji zmian.
 2. **Token sesji jest ulotny.** Restart backendu unieważnia tokeny i cache idempotencji.
 3. **Procesy i workspace są stanem procesu.** Restart usuwa listę procesów, cache, heartbeat, tokeny i przywraca domyślną wartość workspace z kodu, dopóki rozszerzenie ponownie nie wyśle `/set-workspace`.
 4. **Polecenia terminalowe mają szerokie uprawnienia.** `terminal_run` i `terminal_bg` używają `subprocess.Popen(..., shell=True)` w workspace. W obecnym endpointzie nie ma allowlisty poleceń ani dodatkowego potwierdzenia użytkownika.
@@ -262,7 +268,7 @@ Najmniejsza brakująca funkcjonalność nie polega na kolejnym endpointzie wykon
 5. Obecny mechanizm wykrywa odpowiedź agenta i wykonuje znaczniki narzędzi.
 6. Wynik końcowy jest przypisywany do identyfikatora zadania i udostępniany klientowi CLI/API.
 
-Mechanizm dostarczenia został wybrany i wdrożony po stronie backendu: WebSocket endpoint /extension/ws z rejestracją aktywnego rozszerzenia, wersjonowaniem protokołu, kolejką poleceń i korelacją po command_id. Istniejące rozszerzenie Chrome rejestruje się na tym kanale po inicjalizacji lub wznowieniu sesji. Klient CLI jest kolejnym elementem integracji. HTTP 202 oznacza wyłącznie przyjęcie do kolejki — nie wykonanie.
+Mechanizm dostarczenia został wybrany i wdrożony po stronie backendu: WebSocket endpoint /extension/ws z rejestracją aktywnego rozszerzenia, wersjonowaniem protokołu, kolejką poleceń i korelacją po command_id. Istniejące rozszerzenie Chrome rejestruje się na tym kanale po inicjalizacji lub wznowieniu sesji. CLI `BC` udostępnia już `send/status/wait/cancel` jako klient HTTP. Upload plików i API artefaktów pozostają kolejnymi etapami. HTTP 202 oznacza wyłącznie przyjęcie do kolejki — nie wykonanie.
 
 ### Poza zakresem pierwszego etapu
 

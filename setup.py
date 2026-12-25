@@ -19,7 +19,7 @@ setup(
     ],
     entry_points={
         "console_scripts": [
-            "bc=browse_code.cli:main",
+            "BC=browse_code.cli:main",
         ],
     },
 )

@@ -13,10 +13,11 @@ import platform
 import traceback
 from collections import deque, OrderedDict
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request, Header
+from fastapi import FastAPI, HTTPException, Request, Header, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from .command_manager import CommandManager
 
 async def check_extension_connection():
     from pathlib import Path
@@ -525,6 +526,200 @@ class RequestReplayCache:
 
 
 TOOL_REQUEST_CACHE = RequestReplayCache()
+
+# Command channel state is process-local in the first release. A server restart
+# invalidates pending tasks and requires the extension to reconnect.
+COMMAND_MANAGER = CommandManager()
+COMMAND_PROTOCOL_VERSION = 1
+ACTIVE_COMMAND_SOCKET = None
+COMMAND_TIMEOUT_TASKS = {}
+
+
+class CommandCreateModel(BaseModel):
+    prompt: str
+    kind: str = "text"
+    attachments: list[str] = []
+    new_chat: bool = False
+    timeout_seconds: int = 240
+    client_request_id: str | None = None
+
+
+@app.post("/api/v1/commands", status_code=202)
+async def create_command(data: CommandCreateModel, x_server_key: str = Header(None)):
+    verify_server_key(x_server_key)
+    if data.attachments:
+        raise HTTPException(status_code=501, detail="File uploads are not enabled yet.")
+    try:
+        task = await COMMAND_MANAGER.submit(
+            prompt=data.prompt,
+            kind=data.kind,
+            attachments=data.attachments,
+            new_chat=data.new_chat,
+            timeout_seconds=data.timeout_seconds,
+            client_request_id=data.client_request_id,
+        )
+    except ValueError as error:
+        code = str(error)
+        status = 409 if code == "IDEMPOTENCY_CONFLICT" else 429 if code == "QUEUE_FULL" else 400
+        raise HTTPException(status_code=status, detail=code)
+    return {
+        **task,
+        "status_url": f"/api/v1/commands/{task['id']}",
+        "cancel_url": f"/api/v1/commands/{task['id']}/cancel",
+    }
+
+
+@app.get("/api/v1/commands/{command_id}")
+async def get_command(command_id: str, x_server_key: str = Header(None)):
+    verify_server_key(x_server_key)
+    task = await COMMAND_MANAGER.get(command_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Command not found.")
+    return task
+
+
+@app.post("/api/v1/commands/{command_id}/cancel")
+async def cancel_command(command_id: str, x_server_key: str = Header(None)):
+    verify_server_key(x_server_key)
+    task = await COMMAND_MANAGER.cancel(command_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Command not found.")
+    if task["status"] == "cancelled" and ACTIVE_COMMAND_SOCKET is not None:
+        try:
+            await ACTIVE_COMMAND_SOCKET.send_json({
+                "type": "command.cancel",
+                "command_id": command_id,
+            })
+        except Exception:
+            pass
+    return task
+
+
+async def _expire_command(command_id: str, timeout_seconds: int):
+    try:
+        await asyncio.sleep(timeout_seconds)
+        task = await COMMAND_MANAGER.get(command_id)
+        if task and task["status"] not in CommandManager.TERMINAL_STATES:
+            await COMMAND_MANAGER.fail(
+                command_id,
+                code="COMMAND_TIMEOUT",
+                message=f"Gemini did not finish within {timeout_seconds} seconds.",
+                timeout=True,
+            )
+            if ACTIVE_COMMAND_SOCKET is not None:
+                try:
+                    await ACTIVE_COMMAND_SOCKET.send_json({
+                        "type": "command.cancel",
+                        "command_id": command_id,
+                    })
+                except Exception:
+                    pass
+    except asyncio.CancelledError:
+        pass
+    finally:
+        COMMAND_TIMEOUT_TASKS.pop(command_id, None)
+
+
+@app.websocket("/extension/ws")
+async def extension_command_socket(websocket: WebSocket):
+    global ACTIVE_COMMAND_SOCKET
+    await websocket.accept()
+    try:
+        hello = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+    except Exception:
+        await websocket.close(code=4400, reason="Missing extension hello.")
+        return
+
+    if hello.get("type") != "extension.hello":
+        await websocket.close(code=4400, reason="Expected extension.hello.")
+        return
+    if hello.get("protocol_version") != COMMAND_PROTOCOL_VERSION:
+        await websocket.close(code=4400, reason="Unsupported protocol version.")
+        return
+    session_token = hello.get("session_token")
+    if not session_token or session_token not in ACTIVE_SESSION_TOKENS:
+        await websocket.close(code=4401, reason="Invalid extension session.")
+        return
+    if hello.get("platform") != "Gemini":
+        await websocket.close(code=4403, reason="Only Gemini Web is enabled in this release.")
+        return
+    if ACTIVE_COMMAND_SOCKET is not None:
+        await websocket.close(code=4409, reason="An extension is already connected.")
+        return
+
+    ACTIVE_COMMAND_SOCKET = websocket
+    await websocket.send_json({
+        "type": "extension.ready",
+        "protocol_version": COMMAND_PROTOCOL_VERSION,
+    })
+
+    async def dispatch_commands():
+        while True:
+            command = await COMMAND_MANAGER.wait_next_command()
+            await websocket.send_json({
+                "type": "command.send",
+                "protocol_version": COMMAND_PROTOCOL_VERSION,
+                "command": command,
+            })
+            timeout_task = asyncio.create_task(
+                _expire_command(command["id"], command["timeout_seconds"])
+            )
+            COMMAND_TIMEOUT_TASKS[command["id"]] = timeout_task
+
+    sender = asyncio.create_task(dispatch_commands())
+    try:
+        while True:
+            event = await websocket.receive_json()
+            event_type = event.get("type")
+            command_id = event.get("command_id")
+            if not isinstance(command_id, str):
+                continue
+
+            if event_type == "event.command_accepted":
+                await COMMAND_MANAGER.mark_accepted(command_id)
+            elif event_type == "event.attachment_upload_started":
+                await COMMAND_MANAGER.mark_uploading(command_id)
+            elif event_type == "event.generation_started":
+                await COMMAND_MANAGER.mark_generating(command_id)
+            elif event_type == "event.artifact":
+                await COMMAND_MANAGER.add_artifact(command_id, event.get("artifact") or {})
+            elif event_type == "event.generation_completed":
+                await COMMAND_MANAGER.complete(
+                    command_id,
+                    text=event.get("text", ""),
+                    artifacts=event.get("artifacts"),
+                )
+                timeout_task = COMMAND_TIMEOUT_TASKS.pop(command_id, None)
+                if timeout_task:
+                    timeout_task.cancel()
+            elif event_type == "event.command_failed":
+                await COMMAND_MANAGER.fail(
+                    command_id,
+                    code=event.get("code", "COMMAND_FAILED"),
+                    message=event.get("message", "Gemini command failed."),
+                )
+                timeout_task = COMMAND_TIMEOUT_TASKS.pop(command_id, None)
+                if timeout_task:
+                    timeout_task.cancel()
+    except WebSocketDisconnect:
+        pass
+    except Exception as error:
+        print(f"{C_WARN}[Command WebSocket] {type(error).__name__}: {error}{C_RESET}")
+    finally:
+        sender.cancel()
+        try:
+            await sender
+        except asyncio.CancelledError:
+            pass
+        if ACTIVE_COMMAND_SOCKET is websocket:
+            ACTIVE_COMMAND_SOCKET = None
+        await COMMAND_MANAGER.fail_active(
+            code="EXTENSION_DISCONNECTED",
+            message="Gemini extension disconnected before the command completed.",
+        )
+        for timeout_task in list(COMMAND_TIMEOUT_TASKS.values()):
+            timeout_task.cancel()
+        COMMAND_TIMEOUT_TASKS.clear()
 
 
 @app.post("/set-workspace")

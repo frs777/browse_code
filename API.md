@@ -1,0 +1,360 @@
+# Browse Code — API i interfejs CLI
+
+> Status dokumentu: opis istniejącej implementacji, audyt wstępny.
+> Zakres: `engine/browse_code/server.py`, `engine/browse_code/cli.py` oraz rozszerzenie Chrome.
+> Dokument nie opisuje jeszcze planowanego interfejsu do wysyłania zwykłych poleceń do aktywnego agenta.
+
+## 1. Architektura obecnego przepływu
+
+Obecny przepływ narzędzi wygląda następująco:
+
+```text
+Agent w karcie przeglądarki
+  └─ generuje znacznik <tool='...'>
+       └─ content.js wykrywa zakończoną odpowiedź
+            └─ POST /extension/run-tool
+                 └─ FastAPI wykonuje narzędzie w WORKSPACE_DIR
+                      └─ JSON z wynikiem wraca do content.js
+                           └─ rozszerzenie wstrzykuje wynik do rozmowy
+```
+
+Rozszerzenie Chrome inicjuje komunikację z backendem. Backend nie ma obecnie udokumentowanego mechanizmu samodzielnego wysłania nowego promptu do karty ani kolejki zadań, którą rozszerzenie cyklicznie pobiera.
+
+## 2. Serwer
+
+- Framework: FastAPI.
+- Domyślny adres nasłuchu: `http://127.0.0.1:5505`.
+- CLI uruchamia serwer pod adresem `127.0.0.1:5505`.
+- Workspace jest przechowywany w zmiennej procesu `WORKSPACE_DIR`.
+- Klucz serwera jest ładowany z `~/.browse_code_key`; gdy plik nie istnieje, funkcja startowa próbuje wygenerować i zapisać nowy klucz.
+- Tokeny sesji są przechowywane w pamięci procesu (`ACTIVE_SESSION_TOKENS`), a nie w trwałym magazynie.
+- FastAPI udostępnia standardowe strony `/docs`, `/redoc` i schemat `/openapi.json`.
+
+Nie umieszczać wartości klucza serwera ani tokenów sesji w dokumentacji, logach udostępnianych publicznie ani zgłoszeniach.
+
+## 3. Uwierzytelnianie
+
+Backend rozpoznaje dwa nagłówki:
+
+| Nagłówek | Znaczenie |
+|---|---|
+| `X-Server-Key` | Klucz serwera; wymagany przez endpointy administracyjne i operacje narzędziowe. |
+| `X-Session-Token` | Token aktywnej sesji agenta; wymagany przez operacje narzędziowe i zapis obrazu. |
+
+`POST /extension/init` wymaga prawidłowego `X-Server-Key` i generuje nowy token sesji.
+
+Tokeny sesji są procesowe. Restart backendu usuwa zbiór aktywnych tokenów, więc rozszerzenie musi ponownie zainicjalizować lub wznowić sesję zgodnie z obecnym przepływem. Sam fakt, że rozszerzenie wysyła heartbeat, nie przywraca utraconego tokenu.
+
+Błędy uwierzytelniania zwracają HTTP 401.
+
+## 4. Endpointy HTTP
+
+### 4.1 `POST /extension/init`
+
+Inicjalizuje sesję agenta.
+
+**Nagłówki**
+- `X-Server-Key: <server-key>`
+
+**Body:** brak.
+
+**Odpowiedź 200**
+```json
+{ "token": "<session-token>" }
+```
+
+Każde wywołanie tworzy nowy token UUID w postaci szesnastkowej i dodaje go do zbioru aktywnych tokenów procesu.
+
+**Błędy**
+- 401 — brak lub nieprawidłowy klucz serwera.
+
+### 4.2 `GET /extension/ping`
+
+Heartbeat rozszerzenia.
+
+**Nagłówki**
+- `X-Session-Token: <session-token>` — rozszerzenie wysyła go, jeśli ma token.
+
+**Odpowiedź**
+```json
+{ "status": "ok" }
+```
+
+Endpoint zawsze zwraca powyższy status. Czas ostatniego heartbeat jest aktualizowany, gdy zbiór tokenów jest pusty albo przekazany token należy do aktywnych sesji. Parametr zapytania `v` jest przyjmowany, ale nie wpływa na odpowiedź.
+
+Backend uznaje rozszerzenie za połączone przez 10 sekund od ostatniego zaakceptowanego heartbeat. Rozszerzenie Chrome wysyła ping natychmiast po uruchomieniu skryptu i następnie co 5 sekund.
+
+### 4.3 `POST /extension/save-image`
+
+Zapisuje obraz wygenerowany w rozmowie do katalogu `agent-creations` wewnątrz workspace.
+
+**Nagłówki**
+- `X-Server-Key`
+- `X-Session-Token`
+- `Content-Type: application/json`
+
+**Body**
+```json
+{ "base64": "data:image/png;base64,..." }
+```
+
+Pole `base64` ma zawierać data URI z częścią nagłówkową i zakodowanymi danymi. Rozszerzenie pliku jest wybierane na podstawie nagłówka data URI (png, jpg, webp lub svg).
+
+**Odpowiedź powodzenia**
+```json
+{ "status": "ok", "path": "agent-creations/generated_<id>.png" }
+```
+
+**Uwaga:** wyjątki wewnątrz zapisu obrazu są przechwytywane i zwracane jako `{ "status": "error", "message": "..." }`; w tej ścieżce kod nie ustawia odpowiedniego statusu HTTP błędu. Klient powinien sprawdzać pole `status`, a nie tylko `response.ok`.
+
+### 4.4 `POST /set-workspace`
+
+Zmienia workspace dla całego procesu backendu.
+
+**Nagłówki**
+- `X-Server-Key`
+- `Content-Type: application/json`
+
+**Body**
+```json
+{ "path": "/absolute/path/to/workspace" }
+```
+
+Ścieżka musi istnieć (`os.path.exists`). Endpoint nie sprawdza, czy wskazany obiekt jest katalogiem.
+
+**Odpowiedź 200**
+```json
+{ "status": "success", "workspace": "/absolute/path/to/workspace" }
+```
+
+**Błędy**
+- 400 — nieprawidłowa lub nieistniejąca ścieżka.
+- 401 — brak lub nieprawidłowy klucz serwera.
+
+Zmiana dotyczy procesu i nie jest zapisywana przez ten endpoint do trwałej konfiguracji.
+
+### 4.5 `GET /status`
+
+Zwraca workspace i listę procesów uruchomionych przez narzędzia terminalowe.
+
+**Nagłówki**
+- `X-Server-Key`
+
+**Odpowiedź 200**
+```json
+{
+  "workspace": "/absolute/path/to/workspace",
+  "processes": [
+    { "pid": "<internal-id>", "status": "running", "logs": "..." }
+  ]
+}
+```
+
+Lista zawiera identyfikator procesu, status i maksymalnie pięć ostatnich fragmentów logów po usunięciu kodów ANSI. Gdy nie ma procesów, `processes` jest pustą tablicą.
+
+### 4.6 `POST /extension/run-tool`
+
+Główny endpoint wykonujący narzędzia Browse Code.
+
+**Nagłówki**
+- `X-Server-Key`
+- `X-Session-Token`
+- `Content-Type: application/json`
+
+**Body**
+```json
+{
+  "tool_call": "<tool='read_lines' path='README.md' start='1' end='5'></tool>",
+  "request_id": "UUID-lub-inny-unikalny-identyfikator"
+}
+```
+
+- `tool_call` — tekstowy znacznik narzędzia wraz z argumentami.
+- `request_id` — opcjonalny tekstowy identyfikator korelacyjny. Obecne rozszerzenie Chrome generuje UUID dla każdego wywołania.
+- Starszy klient może pominąć `request_id`; wówczas nie działa ochrona przed ponownym wykonaniem oparta na tym identyfikatorze.
+
+**Odpowiedź powodzenia 200**
+```json
+{
+  "status": "succeeded",
+  "output": "zawartość wyniku",
+  "request_id": "..."
+}
+```
+
+**Odpowiedź błędu**
+```json
+{
+  "status": "failed",
+  "output": "Error: opis błędu",
+  "request_id": "..."
+}
+```
+
+Kod odpowiedzi dla błędu narzędzia jest zwykle 400; błędy walidacji ścieżek zachowują status HTTP z wyjątku. Nieprawidłowy format wyniku może skutkować 500. Ponowne użycie identyfikatora w konflikcie zwraca 409.
+
+#### Ochrona przed ponownym wykonaniem
+
+Backend utrzymuje ograniczony, procesowy cache:
+- klucz cache jest skrótem SHA-256 z tokenu sesji i `request_id`;
+- odcisk treści narzędzia jest skrótem SHA-256 z `tool_call`;
+- ponowienie zakończonego żądania z tym samym ID i tą samą treścią zwraca zapamiętaną odpowiedź bez ponownego wykonania;
+- równoległy duplikat zwraca 409;
+- użycie tego samego ID z inną treścią zwraca 409;
+- cache przechowuje maksymalnie 512 zakończonych odpowiedzi i znika po restarcie procesu.
+
+To zabezpieczenie dotyczy wywołań narzędzi, a nie całych promptów lub zadań agenta.
+
+## 5. Narzędzia dostępne przez `/extension/run-tool`
+
+| Narzędzie | Składnia znacznika | Działanie |
+|---|---|---|
+| `view_dir` | `<tool='view_dir'>ścieżka-względna</tool>` | Lista plików w katalogu; pusty tekst oznacza workspace. Pomija ścieżki zawierające katalogi ukryte, `node_modules` i `__pycache__`. |
+| `read` | `<tool='read'>ścieżka</tool>` | Odczyt pliku tekstowego. |
+| `read_lines` | `<tool='read_lines' path='plik' start='1' end='20'></tool>` | Odczyt zakresu linii z numeracją. |
+| `search_code` | `<tool='search_code' query='tekst'>katalog</tool>` | Wyszukiwanie tekstu w plikach. Aktualna implementacja używa wyszukiwania stałego tekstu (`rg -F`, następnie `git grep -F` lub fallback tekstowy), nie wyrażeń regularnych. |
+| `write` | `<tool='write' path='plik'>treść</tool>` | Zapisuje lub tworzy plik; tworzy brakujące katalogi nadrzędne. |
+| `patch` | `<tool='patch' path='plik'><search>stary tekst</search><replace>nowy tekst</replace></tool>` | Zastępuje pierwsze dokładne wystąpienie bloku tekstu. |
+| `terminal_run` | `<tool='terminal_run'>polecenie powłoki</tool>` | Uruchamia polecenie; czeka do 5 sekund, a dłuższe wykonanie pozostawia w tle. |
+| `terminal_bg` | `<tool='terminal_bg'>polecenie powłoki</tool>` | Uruchamia proces w tle i zwraca wewnętrzny PID. |
+| `terminal_logs` | `<tool='terminal_logs' pid='ID'></tool>` | Zwraca status i zgromadzone logi procesu. |
+| `terminal_kill` | `<tool='terminal_kill' pid='ID'></tool>` | Kończy wskazany proces. |
+| `cron_monitor` | `<tool='cron_monitor' pid='ID' delay='30'></tool>` | Czeka do maksymalnie 120 sekund i zwraca status oraz logi procesu. |
+
+Wyniki narzędzi są ograniczane przez `truncate_output` do 12 000 znaków.
+
+## 6. Obecny CLI
+
+Punkt wejścia pakietu to komenda `bc`, mapowana w `setup.py` na `browse_code.cli:main`.
+
+Obecne `bc`:
+1. tworzy katalog `~/.browse_code`, jeśli go nie ma;
+2. kopiuje pliki rozszerzeń Chrome i Firefox do katalogu użytkownika;
+3. przy pierwszym uruchomieniu prowadzi przez instalację rozszerzenia;
+4. wyświetla adres serwera i klucz uwierzytelniający;
+5. uruchamia Uvicorn/FastAPI na `127.0.0.1:5505`.
+
+**Obecnie CLI nie ma komendy do wysłania promptu ani zadania do aktywnej karty.** Nie ma też parsera argumentów dla poleceń typu `bc send ...`. To oznacza, że funkcja zewnętrznego wysyłania poleceń wymaga nowej ścieżki API oraz mechanizmu dostarczenia zadania do rozszerzenia.
+
+## 7. Istotne ograniczenia i punkty audytu
+
+1. **Brak kanału backend → karta.** Aktualny przepływ jest inicjowany przez rozszerzenie po wykryciu znacznika w odpowiedzi modelu. Nie znaleziono endpointu przyjmującego zwykły prompt i dostarczającego go do aktywnej karty.
+2. **Token sesji jest ulotny.** Restart backendu unieważnia tokeny i cache idempotencji.
+3. **Procesy i workspace są stanem procesu.** Restart usuwa listę procesów, cache, heartbeat, tokeny i przywraca domyślną wartość workspace z kodu, dopóki rozszerzenie ponownie nie wyśle `/set-workspace`.
+4. **Polecenia terminalowe mają szerokie uprawnienia.** `terminal_run` i `terminal_bg` używają `subprocess.Popen(..., shell=True)` w workspace. W obecnym endpointzie nie ma allowlisty poleceń ani dodatkowego potwierdzenia użytkownika.
+5. **Walidacja ścieżek wymaga osobnego przeglądu.** `secure_path` opiera kontrolę na `abspath` i `startswith`; nie używa `realpath` ani nie rozwiązuje symlinków. Porównanie prefiksowe może błędnie dopuścić ścieżkę o wspólnym prefiksie z workspace.
+6. **Heartbeat nie jest pełną kontrolą sesji.** `/extension/ping` zwraca `status: ok` również wtedy, gdy token nie jest aktywny; w takim przypadku może po prostu nie aktualizować czasu heartbeat.
+7. **CORS jest szeroki.** Konfiguracja dopuszcza wskazane domeny aplikacji AI, schematy rozszerzeń oraz localhost/127.0.0.1 na dowolnym porcie; metody i nagłówki są ustawione na `*`, a credentials na `true`.
+8. **Wyszukiwanie nie jest regexem.** Aktualny kod używa opcji `-F` i wyszukiwania substringowego w fallbacku, mimo że część historycznych opisów projektu mówi o regex.
+9. **Zapis obrazu ma słabszą sygnalizację błędu HTTP.** Błąd jest zwracany w JSON z polem `status: error`, ale bez odpowiedniego kodu HTTP.
+10. **Ustawienie workspace nie sprawdza typu ścieżki.** Sprawdza tylko `os.path.exists`, a więc również istniejący plik może przejść walidację endpointu.
+
+Powyższe punkty są obserwacjami kodu, nie stwierdzeniem, że wszystkie zostały już odtworzone w testach E2E.
+
+## 8. Wnioski dla funkcji wysyłania poleceń z CLI/API
+
+Najmniejsza brakująca funkcjonalność nie polega na kolejnym endpointzie wykonującym `tool_call`. Potrzebny jest przepływ zadania użytkownika:
+
+1. CLI lub klient HTTP wysyła tekst polecenia do backendu.
+2. Backend zapisuje zadanie z identyfikatorem i statusem.
+3. Rozszerzenie Chrome pobiera zadanie albo otrzymuje je przez utrzymywane połączenie.
+4. Rozszerzenie wstawia tekst do aktywnej rozmowy Gemini i wysyła go.
+5. Obecny mechanizm wykrywa odpowiedź agenta i wykonuje znaczniki narzędzi.
+6. Wynik końcowy jest przypisywany do identyfikatora zadania i udostępniany klientowi CLI/API.
+
+Mechanizm dostarczenia został wybrany i wdrożony po stronie backendu: WebSocket endpoint /extension/ws z rejestracją aktywnego rozszerzenia, wersjonowaniem protokołu, kolejką poleceń i korelacją po command_id. Rozszerzenie Chrome i klient CLI są kolejnymi elementami integracji. HTTP 202 oznacza wyłącznie przyjęcie do kolejki — nie wykonanie.
+
+### Poza zakresem pierwszego etapu
+
+- Firefox — późniejszy adapter przeglądarkowy.
+- Bezpośrednie uruchamianie agentów przez ich natywne CLI/API — osobny etap po zbadaniu konkretnych narzędzi.
+- Nowy, rozbudowany framework agentów lub system pluginów — nie jest obecnie potrzebny.
+
+## 9. Zakres weryfikacji tego dokumentu
+
+Dokument opracowano na podstawie odczytu kodu:
+- `browse_code/server.py`
+- `browse_code/cli.py`
+- `browse_code/extension_chrome/content.js`
+- `browse_code/extension_chrome/popup.js`
+- `browse_code/extension_chrome/background.js`
+- `browse_code/extension_chrome/manifest.json`
+- `setup.py`
+- `README.md`
+
+Powyższy opis początkowy został uzupełniony po wdrożeniu pierwszego etapu kanału poleceń. Kontrakty poniżej opisują aktualny stan backendu; integracja rozszerzenia i CLI pozostaje w toku.
+
+## 10. Kanał poleceń Gemini — wdrożony backend
+
+### 10.1 Utworzenie polecenia
+
+`POST /api/v1/commands`
+
+Wymagany nagłówek: `X-Server-Key`.
+
+Przykład:
+
+```json
+{
+  "prompt": "Przeanalizuj bieżącą rozmowę i podsumuj ustalenia.",
+  "kind": "text",
+  "attachments": [],
+  "new_chat": false,
+  "timeout_seconds": 240,
+  "client_request_id": "opcjonalny-identyfikator-klienta"
+}
+```
+
+Odpowiedź HTTP 202 zawiera identyfikator `id`, `request_id`, stan `queued`, pełny snapshot zadania oraz adresy odczytu i anulowania. Ponowienie tego samego `client_request_id` z identycznym żądaniem zwraca istniejące zadanie. Użycie tego samego identyfikatora z inną treścią zwraca HTTP 409.
+
+Na tym etapie pole `attachments` musi być puste. Upload plików zostanie udostępniony w kolejnym etapie; próba przesłania identyfikatorów plików zwraca HTTP 501.
+
+### 10.2 Odczyt i anulowanie
+
+- `GET /api/v1/commands/{id}` — zwraca aktualny stan, wynik, artefakty i ewentualny błąd.
+- `POST /api/v1/commands/{id}/cancel` — anuluje zadanie; jeśli rozszerzenie jest połączone, backend wysyła również komunikat `command.cancel`.
+
+Oba endpointy wymagają `X-Server-Key`. Nieznany identyfikator zwraca HTTP 404.
+
+### 10.3 WebSocket rozszerzenia
+
+Adres: `ws://127.0.0.1:5505/extension/ws`.
+
+Pierwsza wiadomość po połączeniu musi być rejestracją:
+
+```json
+{
+  "type": "extension.hello",
+  "protocol_version": 1,
+  "session_token": "token-z-extension/init",
+  "platform": "Gemini",
+  "tab_id": "identyfikator-karty"
+}
+```
+
+Token jest przesyłany w treści pierwszej wiadomości, nie w URL. Backend akceptuje jedną aktywną kartę Gemini. Błędna wersja protokołu, token lub platforma powoduje zamknięcie połączenia kodem 4400, 4401 lub 4403; druga karta otrzymuje 4409.
+
+Po rejestracji serwer zwraca `extension.ready` i wysyła zadania jako `command.send`. Rozszerzenie raportuje zdarzenia:
+- `event.command_accepted`;
+- `event.attachment_upload_started`;
+- `event.generation_started`;
+- `event.artifact`;
+- `event.generation_completed`;
+- `event.command_failed`.
+
+Wszystkie zdarzenia zadania zawierają `command_id`. Rozłączenie rozszerzenia oznacza aktywne zadania jako `failed` z kodem `EXTENSION_DISCONNECTED`; zadania oczekujące pozostają w kolejce.
+
+### 10.4 Stany zadania
+
+`queued` → `dispatched` → `accepted` → `uploading_attachments` → `generating` → `collecting_artifacts` → `completed`
+
+Możliwe stany końcowe: `completed`, `failed`, `timeout`, `cancelled`. Nie każdy etap pośredni musi wystąpić w każdym zadaniu.
+
+### 10.5 Ograniczenia pierwszego etapu
+
+- Stan zadań i kolejka są przechowywane w pamięci procesu; restart serwera je unieważnia.
+- Jedna aktywna karta Gemini i jedno połączenie rozszerzenia.
+- Limit kolejki: 20 oczekujących zadań; historia jest ograniczona do 200 wpisów.
+- Timeout zadania domyślnie 240 sekund, dozwolony zakres 5–1800 sekund.
+- Backend kanału poleceń jest zaimplementowany i przetestowany przez TestClient/WebSocket. Istniejące rozszerzenie nie zostało jeszcze podłączone do WebSocket; dlatego nie należy traktować API jako gotowej integracji E2E.
+- Upload plików, odbiór grafik jako artefaktów oraz komendy CLI są kolejnymi etapami.

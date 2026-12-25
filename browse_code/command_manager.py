@@ -120,6 +120,17 @@ class CommandManager:
                 task["updated_at"] = self._now()
                 return self._snapshot(task)
 
+    async def wait_next_command(self):
+        while True:
+            task_id = await self._queue.get()
+            async with self._lock:
+                task = self._tasks.get(task_id)
+                if not task or task["status"] != "queued":
+                    continue
+                task["status"] = "dispatched"
+                task["updated_at"] = self._now()
+                return self._snapshot(task)
+
     async def get(self, task_id):
         async with self._lock:
             task = self._tasks.get(task_id)
@@ -148,6 +159,20 @@ class CommandManager:
     async def mark_collecting_artifacts(self, task_id):
         return await self._set_status(task_id, "collecting_artifacts")
 
+    async def add_artifact(self, task_id, artifact):
+        async with self._lock:
+            task = self._tasks.get(task_id)
+            if not task or task["status"] in self.TERMINAL_STATES:
+                return None
+            artifact_id = artifact.get("artifact_id")
+            if not artifact_id:
+                raise ValueError("ARTIFACT_ID_REQUIRED")
+            if not any(item.get("artifact_id") == artifact_id for item in task["artifacts"]):
+                task["artifacts"].append(copy.deepcopy(artifact))
+            task["status"] = "collecting_artifacts"
+            task["updated_at"] = self._now()
+            return self._snapshot(task)
+
     async def complete(self, task_id, *, text="", artifacts=None):
         async with self._lock:
             task = self._tasks.get(task_id)
@@ -157,7 +182,12 @@ class CommandManager:
                 return self._snapshot(task)
             task["status"] = "completed"
             task["result"] = {"text": str(text or "")}
-            task["artifacts"] = list(artifacts or [])
+            merged_artifacts = {item["artifact_id"]: item for item in task["artifacts"]}
+            for item in artifacts or []:
+                artifact_id = item.get("artifact_id")
+                if artifact_id:
+                    merged_artifacts[artifact_id] = copy.deepcopy(item)
+            task["artifacts"] = list(merged_artifacts.values())
             task["updated_at"] = self._now()
             return self._snapshot(task)
 

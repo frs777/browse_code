@@ -54,6 +54,24 @@ async def test_unknown_command_returns_none():
 
 
 @pytest.mark.asyncio
+async def test_completion_preserves_artifacts_uploaded_before_final_response():
+    manager = CommandManager()
+    task = await manager.submit(prompt="Generate an image")
+    await manager.next_command()
+    await manager.add_artifact(
+        task["id"],
+        {"artifact_id": "image-1", "mime_type": "image/png"},
+    )
+
+    completed = await manager.complete(task["id"], text="Done", artifacts=[])
+
+    assert completed["status"] == "completed"
+    assert completed["artifacts"] == [
+        {"artifact_id": "image-1", "mime_type": "image/png"}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_queue_limit_rejects_new_commands_without_dropping_existing():
     manager = CommandManager(max_queue=1)
     first = await manager.submit(prompt="first")

@@ -4,7 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - 2026-12-25
 ### Added
-- Added a bounded, process-local command lifecycle manager with queue limits, idempotent client request IDs, terminal states, cancellation, and explicit disconnect failure handling. The manager is not yet exposed through HTTP or the browser extension.
+- Added a bounded, process-local command lifecycle manager with queue limits, idempotent client request IDs, terminal states, cancellation, and explicit disconnect failure handling.
+- Added authenticated HTTP endpoints to create, inspect, and cancel Gemini command tasks, plus a versioned WebSocket endpoint for registering the active Gemini extension and dispatching commands.
+- Added per-command timeouts, one-extension connection enforcement, disconnect failure reporting, and artifact metadata correlation in the task lifecycle.
 
 ### Reliability
 - Disabled watchdog-driven automatic sends after failed or uncertain prompt injection. The watchdog now only notifies; an unsent system message remains for manual review.

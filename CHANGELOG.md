@@ -3,6 +3,9 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - 2026-12-25
+### Added
+- Added a bounded, process-local command lifecycle manager with queue limits, idempotent client request IDs, terminal states, cancellation, and explicit disconnect failure handling. The manager is not yet exposed through HTTP or the browser extension.
+
 ### Reliability
 - Disabled watchdog-driven automatic sends after failed or uncertain prompt injection. The watchdog now only notifies; an unsent system message remains for manual review.
 - Added a one-shot corrective prompt when Gemini receives the same human execution request twice and produces the same plain-text answer without a new Browse Code tool call.

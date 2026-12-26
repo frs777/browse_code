@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
     task.cancel()
 
 
-app = FastAPI(title="Agent Bridge", lifespan=lifespan)
+app = FastAPI(title="BCS — Browse Code Server", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -175,7 +175,7 @@ def print_startup_banner(workspace: str, host: str, port: int):
     # Clamp width between 60 and 100 to keep it readable, or max out at terminal width
     width = min(max(60, terminal_width - 2), 100)
     
-    title = " Agent Bridge Backend "
+    title = " BCS — Browse Code Server "
     pad = width - len(title)
     left, right = pad // 2, pad - pad // 2
     print()

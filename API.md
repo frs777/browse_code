@@ -1,5 +1,7 @@
 # Browse Code — API i interfejs CLI
 
+> Nazewnictwo komponentów: `BC` to CLI, `BCS` (`BCS — Browse Code Server`) to lokalny backend FastAPI, a `Browse Code` pozostaje nazwą produktu i rozszerzenia.
+
 > Status dokumentu: opis wdrożonego kontraktu API/CLI i aktualnych ograniczeń.
 > Zakres: backend FastAPI, CLI `BC` oraz istniejące rozszerzenie Chrome.
 > Zdalny kanał poleceń działa obecnie z Gemini Web; rozszerzenie zawiera również adaptery innych domen, ale nie są one jeszcze podłączone do wspólnego kanału poleceń.

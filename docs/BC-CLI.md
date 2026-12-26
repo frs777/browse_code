@@ -1,6 +1,6 @@
 # BC — obsługa CLI
 
-BC jest interfejsem CLI do grupy operacji Browse Code. Umożliwia wysyłanie poleceń do aktywnej sesji agenta, przekazywanie plików, śledzenie zadań oraz pobieranie artefaktów.
+`BC` jest interfejsem CLI do grupy operacji Browse Code. Lokalny backend FastAPI nosi nazwę `BCS` (Browse Code Server). Umożliwia wysyłanie poleceń do aktywnej sesji agenta, przekazywanie plików, śledzenie zadań oraz pobieranie artefaktów.
 
 > **Aktualny zakres:** zdalny kanał poleceń jest obecnie aktywny dla Gemini Web. Rozszerzenie ma już listę obsługiwanych domen (ChatGPT, Gemini, Claude i Hugging Face), ale routing poleceń przez WebSocket nie został jeszcze uogólniony na pozostałe platformy. Nie zakładaj, że sama obecność domeny na liście rozszerzenia oznacza obsługę BC send.
 
@@ -145,4 +145,17 @@ Podkomendy send, status, wait, cancel i artifacts są częścią jednej grupy na
 
 Docelowo BC ma obsługiwać i koordynować więcej niż jednego agenta. Do czasu uogólnienia routingu poleceń używaj kanału CLI tylko z aktywną sesją Gemini Web. Lista domen w istniejącym rozszerzeniu nie jest jeszcze równoznaczna z listą platform obsługiwanych przez kanał poleceń.
 
-Zadania rozwoju wieloagentowego routingu, rejestru platform i Skill BC są śledzone w TODO.md.
+Zadania rozwoju wieloagentowego routingu, rejestru platform i Skill BC są śledzone w [TODO](TODO.md).
+
+## 7. Zarządzanie lokalnym serwerem BCS
+
+Zarządzanie usługą systemd jest oddzielone od klienta CLI. Używaj osobnego polecenia `BCS`:
+
+```bash
+BCS start
+BCS stop
+BCS restart
+BCS status
+```
+
+Polecenia sterują wyłącznie jednostką użytkownika `bcs.service`. `BC` pozostaje klientem API do komunikacji z agentami i nie zarządza systemd.

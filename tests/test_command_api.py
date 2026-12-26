@@ -7,6 +7,10 @@ from browse_code.command_manager import CommandManager
 from browse_code.upload_store import UploadStore
 
 
+def test_openapi_identifies_bcs_server():
+    assert server.app.title == "BCS — Browse Code Server"
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     manager = CommandManager()

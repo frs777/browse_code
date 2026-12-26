@@ -211,7 +211,7 @@ CLI jest klientem HTTP tego samego API; nie implementuje osobnego transportu do 
 7. **Grafika** — wdrożone: wykrywanie nowych obrazów po rozpoczęciu generowania, odróżnianie ich od obrazów wejściowych i istniejących, zapis w `agent-creations`, trwały indeks metadanych, Command ID/Request ID, `BC artifacts list/download`.
 8. **E2E i dokumentacja** — do wykonania: aktywacja Chrome/backendu, test tekstu, plików i generowania grafiki na żywym Gemini oraz potwierdzenie korelacji Request ID w sieci.
 
-Każda logiczna zmiana: kod → testy → osobny commit → wpis dokumentacji w tym samym commicie. Nie commitować cudzych/niepowiązanych zmian. Commit nie oznacza push, publikacji, restartu ani wdrożenia.
+Każda logiczna zmiana: kod → testy → aktualizacja dokumentacji. Commit jest opcjonalnym, odrębnym krokiem i może nastąpić wyłącznie po jednoznacznej zgodzie użytkownika na przejrzany zakres. Nie commitować cudzych/niepowiązanych zmian. Commit nie oznacza push, publikacji, restartu ani wdrożenia.
 
 ## Kryteria akceptacji
 

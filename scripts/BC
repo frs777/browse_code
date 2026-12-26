@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ENGINE_ROOT="${BC_ENGINE_ROOT:-/home/frs/Projekty/BC-F/engine}"
+PYTHON="${BC_PYTHON:-/home/frs/Projekty/browse-code-test/.venv/bin/python}"
+
+if [[ ! -x "$PYTHON" ]]; then
+  printf 'BC: Python interpreter not found or not executable: %s\n' "$PYTHON" >&2
+  exit 127
+fi
+if [[ ! -f "$ENGINE_ROOT/browse_code/cli.py" ]]; then
+  printf 'BC: Browse Code CLI source not found: %s/browse_code/cli.py\n' "$ENGINE_ROOT" >&2
+  exit 2
+fi
+
+export PYTHONPATH="$ENGINE_ROOT${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PYTHON" -m browse_code.cli "$@"

@@ -183,7 +183,7 @@ def print_server_header():
     console.print(
         Panel(
             info,
-            title="[bold green]Agent Bridge Backend[/bold green]",
+            title="[bold green]BCS — Browse Code Server[/bold green]",
             title_align="center",
             subtitle="[dim]Press Ctrl+C to stop[/dim]",
             subtitle_align="right",

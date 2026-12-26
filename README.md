@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="logo.svg" alt="Browse Code" width="200">
+  <img src="logo.svg" alt="Browse Code F (BCF)" width="200">
 </p>
  
-# Browse Code
+# Browse Code F (BCF)
 
 [![PyPI - Version](https://img.shields.io/badge/pypi-v0.2.83-blue)](https://pypi.org/project/browse-code/)
 [![Downloads](https://static.pepy.tech/badge/browse-code)](https://pepy.tech/project/browse-code)
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://opensource.org/licenses/MIT)
 
-**Browse Code** is a powerful CLI tool and browser extension that turns any web-based AI chatbot (ChatGPT, Gemini, Claude, HuggingFace) into a fully **autonomous coding agent** (similar to Devin or Antigravity) running right on your local machine.
+**Browse Code F (BCF)** is an independent fork of [Browse Code](https://github.com/Dedeep007/browse_code), a CLI tool and browser extension that turns web-based AI chatbots (ChatGPT, Gemini, Claude, HuggingFace) into a fully **autonomous coding agent** (similar to Devin or Antigravity) running right on your local machine.
 
 Stop copy-pasting code back and forth! Browse Code bridges your browser and local terminal, granting your favorite AI the ability to securely read files, execute true regex searches, surgically replace code, and run terminal commands directly in your workspace.
 
@@ -42,7 +42,7 @@ Most autonomous coding tools (like Claude Code, Cursor, or Devin) are **API-base
 
 Browse Code consists of two tightly integrated components:
 
-1. **A Local Python Server** (`BC`): Exposes your file system and terminal to the AI via a local API.
+1. **A Local Python Server** (`BCS`): Exposes your file system and terminal to the AI via a local API. `BC` is the command-line client.
 2. **A Chrome Extension**: Injects agent capabilities and tools into the AI chat interface.
 
 ---
@@ -105,7 +105,7 @@ BC artifacts list --task <task-id>
 BC artifacts download <artifact-id>
 ```
 
-`BC send` waits for the result by default. `--no-wait` returns the task ID immediately. `BC send --file` attaches existing documents or images to Gemini. A normal prompt such as `BC send "Generate an illustration of ..."` asks Gemini to create an image; detected output images are saved as task-linked artifacts. Use `BC artifacts list` and `BC artifacts download ID` to inspect and retrieve them. The command-line client uses the same local HTTP API as other clients; it does not create a second browser extension or a separate Gemini session. See [the full BC CLI usage guide](docs/BC-CLI.md) and run `BC --help` for quick examples.
+`BC send` waits for the result by default. `--no-wait` returns the task ID immediately. `BC send --file` attaches existing documents or images to Gemini. A normal prompt such as `BC send "Generate an illustration of ..."` asks Gemini to create an image; detected output images are saved as task-linked artifacts. Use `BC artifacts list` and `BC artifacts download ID` to inspect and retrieve them. The command-line client uses the same local HTTP API as other clients; it does not create a second browser extension or a separate Gemini session. See [the full BC CLI usage guide](docs/BC-CLI.md), the [documentation index](docs/README.md), and run `BC --help` for quick examples.
 
 ## Core Capabilities
 
@@ -120,11 +120,11 @@ BC artifacts download <artifact-id>
 
 ## For Developers
 
-Want to contribute or hack on Browse Code?
+Want to contribute to Browse Code F (BCF)?
 
-1. Clone the repository:
+1. Clone this fork:
    ```bash
-   git clone https://github.com/Dedeep007/browse_code.git
+   git clone https://github.com/frs777/browse_code.git
    cd browse_code
    ```
 2. Install in editable mode:

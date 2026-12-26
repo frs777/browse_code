@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - 2026-12-25
+### Changed
+- Renamed the local backend service identity to `BCS — Browse Code Server`; kept `BC` as the CLI name and retained `browse-code.service` as a compatibility alias.
+- Separated the local command wrappers: `BC` invokes the Browse Code API client, while `BCS start|stop|restart|status` controls only `bcs.service`. The previous `~/.local/bin/BC` service-management script was preserved as `~/.local/bin/BCS.legacy-backup` before installing the new commands.
+
 ### Added
 - Added a bounded, process-local command lifecycle manager with queue limits, idempotent client request IDs, terminal states, cancellation, and explicit disconnect failure handling.
 - Added authenticated HTTP endpoints to create, inspect, and cancel Gemini command tasks, plus a versioned WebSocket endpoint for registering the active Gemini extension and dispatching commands.

@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 - Serialized dispatch so only one external command is active in the Gemini tab at a time; added bounded reconnect attempts without automatic replay of uncertain commands.
 
 ### Reliability
+- Fixed Gemini prompt submission for the current custom-element UI: click the `gem-icon-button.send-button` host (not its inert inner button), wait for it to become visible/enabled, and leave the prompt unsent with an explicit error if no valid send control appears.
 - Disabled watchdog-driven automatic sends after failed or uncertain prompt injection. The watchdog now only notifies; an unsent system message remains for manual review.
 - Added a one-shot corrective prompt when Gemini receives the same human execution request twice and produces the same plain-text answer without a new Browse Code tool call.
 - Added per-execution request IDs, response correlation checks, and a bounded process-local replay cache. Reusing the same request ID cannot execute the same tool twice; an identical command with a new request ID remains a new execution.
@@ -28,7 +29,7 @@ All notable changes to this project will be documented in this file.
 - Updated the system prompt to require a fresh execution for every repeated test request and prohibit claiming execution without a matching result and request ID.
 
 ### Tests
-- Added regression coverage for watchdog notification-only behavior, repeated execution-answer detection, request/response correlation, request replay protection, request-ID reuse conflicts, and HTTP exception classification.
+- Added regression coverage for the Gemini custom send host, disabled-state handling, and dynamic host appearance, alongside watchdog notification-only behavior, repeated execution-answer detection, request/response correlation, request replay protection, request-ID reuse conflicts, and HTTP exception classification.
 
 ## [v0.2.56] - 2026-07-19
 ### Performance

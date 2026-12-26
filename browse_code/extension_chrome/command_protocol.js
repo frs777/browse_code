@@ -136,13 +136,44 @@
         }) || null;
     }
 
-    async function waitForGeminiSendButton(documentRef, sleep, attempts = 20, intervalMs = 200) {
+    const GEMINI_SEND_HOST_SELECTOR = "gem-icon-button.send-button";
+
+    function isEnabledVisibleGeminiControl(control) {
+        if (!control) return false;
+        const isVisible = typeof control.getClientRects !== "function" || control.getClientRects().length > 0;
+        if (!isVisible || control.disabled === true ||
+            (control.getAttribute && control.getAttribute("aria-disabled") === "true")) {
+            return false;
+        }
+
+        const innerButton = control.querySelector && control.querySelector("button");
+        return !innerButton || (
+            innerButton.disabled !== true &&
+            (!innerButton.getAttribute || innerButton.getAttribute("aria-disabled") !== "true")
+        );
+    }
+
+    function findGeminiSendControl(documentRef) {
+        const sendHost = typeof documentRef.querySelector === "function"
+            ? documentRef.querySelector(GEMINI_SEND_HOST_SELECTOR)
+            : null;
+        if (sendHost) {
+            return isEnabledVisibleGeminiControl(sendHost) ? sendHost : null;
+        }
+        return findGeminiSendButton(documentRef.querySelectorAll("button"));
+    }
+
+    async function waitForGeminiSendControl(documentRef, sleep, attempts = 20, intervalMs = 200) {
         for (let attempt = 0; attempt < attempts; attempt++) {
-            const button = findGeminiSendButton(documentRef.querySelectorAll("button"));
-            if (button) return button;
+            const control = findGeminiSendControl(documentRef);
+            if (control) return control;
             await sleep(intervalMs);
         }
         return null;
+    }
+
+    async function waitForGeminiSendButton(documentRef, sleep, attempts = 20, intervalMs = 200) {
+        return waitForGeminiSendControl(documentRef, sleep, attempts, intervalMs);
     }
 
     function isGeminiSubmissionConfirmed({ remainingText, generationActive }) {
@@ -172,8 +203,11 @@
         hasAttachmentBatchEvidence,
         GEMINI_COMPOSER_SELECTOR,
         findGeminiComposer,
+        GEMINI_SEND_HOST_SELECTOR,
         findGeminiSendButton,
+        findGeminiSendControl,
         waitForGeminiSendButton,
+        waitForGeminiSendControl,
         isGeminiSubmissionConfirmed
     };
 

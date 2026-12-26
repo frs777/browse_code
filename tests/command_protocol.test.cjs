@@ -236,3 +236,62 @@ test("does not report Gemini submission while the prompt remains in the editor",
         generationActive: true
     }), true);
 });
+
+test("finds Gemini's custom send host instead of its inert inner button", () => {
+    const host = {
+        tagName: "GEM-ICON-BUTTON",
+        disabled: false,
+        getAttribute: name => name === "aria-disabled" ? "false" : null,
+        getClientRects: () => [{}],
+        click() {}
+    };
+    const innerButton = {
+        tagName: "BUTTON",
+        disabled: false,
+        getAttribute: () => null,
+        getClientRects: () => [{}]
+    };
+    const document = {
+        querySelector: selector => {
+            assert.match(selector, /gem-icon-button\.send-button/);
+            return host;
+        },
+        querySelectorAll: () => [innerButton]
+    };
+
+    assert.equal(typeof protocol.findGeminiSendControl, "function");
+    assert.equal(protocol.findGeminiSendControl(document), host);
+});
+
+test("does not select a disabled Gemini custom send host", () => {
+    const disabledHost = {
+        disabled: false,
+        getAttribute: name => name === "aria-disabled" ? "true" : null,
+        getClientRects: () => [{}]
+    };
+    const document = {
+        querySelector: () => disabledHost,
+        querySelectorAll: () => []
+    };
+
+    assert.equal(protocol.findGeminiSendControl(document), null);
+});
+
+test("waits for Gemini's custom send host to become available", async () => {
+    const host = {
+        disabled: false,
+        getAttribute: name => name === "aria-disabled" ? "false" : null,
+        getClientRects: () => [{}]
+    };
+    let reads = 0;
+    const document = {
+        querySelector: () => ++reads < 3 ? null : host,
+        querySelectorAll: () => []
+    };
+
+    assert.equal(typeof protocol.waitForGeminiSendControl, "function");
+    const result = await protocol.waitForGeminiSendControl(document, async () => {}, 5, 0);
+
+    assert.equal(result, host);
+    assert.equal(reads, 3);
+});

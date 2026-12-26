@@ -99,3 +99,29 @@ Pytest zgłosił ostrzeżenie `PytestDeprecationWarning`: nieustawiona opcja `as
 2. Przeładować rozszerzenie i odświeżyć kartę Gemini.
 3. Wykonać kontrolowany E2E dla inicjalizacji, wznowienia, `Save Settings`, `BC send` i odbioru odpowiedzi.
 4. Zapisać rzeczywiste Command ID, Request ID i wynik E2E. Do tego czasu E2E pozostaje niezweryfikowane.
+
+---
+
+## Follow-up — mapowanie przycisku wysyłania (2026-12-26)
+
+### Przyczyna
+Poprzednia implementacja szukała etykiet na zwykłych elementach `button` i klikała znaleziony element. Aktualny interfejs Gemini używa kontrolki `gem-icon-button.send-button`; właściwa obsługa kliknięcia znajduje się na hoście komponentu, a wewnętrzny `button` jest elementem wizualnym. W rezultacie syntetyczne zdarzenie Enter mogło pozostawić wiadomość w edytorze.
+
+### Zmiana
+- `command_protocol.js`: dodano wykrywanie hosta `gem-icon-button.send-button`, kontrolę widoczności i stanu disabled hosta oraz wewnętrznego przycisku, a także oczekiwanie na dynamiczne pojawienie się kontrolki.
+- `content.js`: wysyłanie klika host komponentu. Usunięto syntetyczny Enter jako pozorny fallback; jeśli kontrolka nie istnieje lub jest wyłączona, prompt pozostaje niewysłany, a funkcja zwraca błąd.
+- Zachowano wyszukiwanie przycisku po etykietach jako fallback dla wariantów interfejsu bez hosta custom element.
+- `tests/command_protocol.test.cjs`: dodano testy hosta, stanu disabled i dynamicznego pojawienia się kontrolki.
+
+### TDD i weryfikacja
+- RED: `node --test tests/command_protocol.test.cjs` — 13 passed, 3 failed; wszystkie trzy nowe przypadki nie przechodziły, ponieważ brakowało obsługi hosta.
+- GREEN: `node --test tests/command_protocol.test.cjs` — 16 passed.
+- `node --check browse_code/extension_chrome/content.js` — PASS.
+- `node --check browse_code/extension_chrome/command_protocol.js` — PASS.
+- `node --test tests/*.test.cjs` — 47 passed, 0 failed.
+- `PYTHONPATH=. pytest -q` — 65 passed. Pozostało istniejące ostrzeżenie `PytestDeprecationWarning` dotyczące nieustawionego `asyncio_default_fixture_loop_scope`.
+
+### Synchronizacja i ograniczenia
+- Pliki `content.js` i `command_protocol.js` zsynchronizowano do `/home/frs/.browse_code/extension_chrome/`; kopie źródłowe i lokalne mają zgodne SHA-256.
+- Nie przeładowano rozszerzenia, nie odświeżono karty, nie restartowano BCS ani innych procesów.
+- Testy jednostkowe potwierdzają wybór i walidację hosta, ale live E2E `BC send → Gemini → odpowiedź` pozostaje do wykonania po przeładowaniu rozszerzenia. Nie deklarujemy jeszcze, że ręczne klikanie zostało usunięte w aktywnej karcie.

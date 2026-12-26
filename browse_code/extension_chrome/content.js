@@ -1051,30 +1051,20 @@ async function injectAndSend(promptText, options = {}) {
     }
 
     if (PLATFORM.name === "Gemini") {
-        const sendButton = await COMMAND_PROTOCOL.waitForGeminiSendButton(
+        const sendControl = await COMMAND_PROTOCOL.waitForGeminiSendControl(
             document,
             sleep,
             30,
             200
         );
 
-        if (sendButton) {
-            sendButton.click();
-        } else {
-            // One keyboard fallback only; never retry automatically if submission is ambiguous.
-            inputBox.dispatchEvent(new KeyboardEvent("keydown", {
-                bubbles: true,
-                cancelable: true,
-                key: "Enter",
-                code: "Enter"
-            }));
-            inputBox.dispatchEvent(new KeyboardEvent("keyup", {
-                bubbles: true,
-                cancelable: true,
-                key: "Enter",
-                code: "Enter"
-            }));
+        if (!sendControl) {
+            console.error("Gemini send control was not found or was disabled; leaving the prompt unsent.");
+            return false;
         }
+
+        // Gemini handles submission on the custom element host; its inner button is only visual.
+        sendControl.click();
 
         for (let attempt = 0; attempt < 40; attempt++) {
             await sleep(250);

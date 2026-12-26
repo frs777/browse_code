@@ -1,11 +1,52 @@
+# Python caches and test artifacts
 __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+.cache/
 *.pyc
+
+# Python packaging and build output
 *.egg-info/
 dist/
 build/
 *.egg
 .eggs/
+
+# Local environments and dependencies
+.venv/
+venv/
+ENV/
+node_modules/
+
+# Local secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+
+# Operating system and IDE files
+.DS_Store
+Thumbs.db
+.idea/
+
+# Browse Code generated artifacts and local benchmarks
+.bc-artifacts/
+.benchmarks/

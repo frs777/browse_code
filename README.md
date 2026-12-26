@@ -1,17 +1,20 @@
 <p align="center">
   <img src="logo.svg" alt="Browse Code F (BCF)" width="200">
 </p>
- 
+
 # Browse Code F (BCF)
 
-[![PyPI - Version](https://img.shields.io/badge/pypi-v0.2.83-blue)](https://pypi.org/project/browse-code/)
+**English** | [Polski](README_pl.md)
+
+[![BCF Version](https://img.shields.io/badge/BCF-v0.2.57%2Bf-blue)](https://github.com/frs777/browse_code)
+[![Upstream PyPI Version](https://img.shields.io/badge/upstream-pypi%20v0.2.83-lightgrey)](https://pypi.org/project/browse-code/)
 [![Downloads](https://static.pepy.tech/badge/browse-code)](https://pepy.tech/project/browse-code)
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://opensource.org/licenses/MIT)
 
-**Browse Code F (BCF)** is an independent fork of [Browse Code](https://github.com/Dedeep007/browse_code), a CLI tool and browser extension that turns web-based AI chatbots (ChatGPT, Gemini, Claude, HuggingFace) into a fully **autonomous coding agent** (similar to Devin or Antigravity) running right on your local machine.
+**Browse Code F (BCF)** is an independent fork of [Browse Code](https://github.com/Dedeep007/browse_code), combining a local Python server, a command-line client, and browser extensions. It connects web-based AI assistants to a selected local workspace so they can inspect and modify project files and run terminal commands through Browse Code tools.
 
-Stop copy-pasting code back and forth! Browse Code bridges your browser and local terminal, granting your favorite AI the ability to securely read files, execute true regex searches, surgically replace code, and run terminal commands directly in your workspace.
+Stop copy-pasting code back and forth. Browse Code bridges your browser and local terminal, allowing an AI assistant to read files, search source code, apply targeted edits, and run commands in your workspace.
 
 <p align="center">
   <img src="example.svg" alt="Tool Formatting Example" width="800">
@@ -21,74 +24,106 @@ Stop copy-pasting code back and forth! Browse Code bridges your browser and loca
 
 ## Why Browse Code?
 
-* **100% Free Autonomous Agents**: Leverage the free tiers of powerful models like Claude 3.5 Sonnet or Gemini 1.5 Pro to build entire projects autonomously without paying for expensive agent services.
-* **Local & Secure**: Your code stays on your machine. The AI only reads what it searches for.
-* **Seamless Integration**: Works out-of-the-box with ChatGPT, Claude, Gemini, and HuggingFace Chat.
-* **Advanced Tooling**: Features true regex codebase searching, precise line-based surgical edits, and asynchronous background process monitoring.
+* **Local execution**: The server runs on your machine and exposes the configured workspace through a local API.
+* **Browser-based AI integration**: The extension adds Browse Code tools to supported web chat interfaces.
+* **Targeted project operations**: Inspect directories, read selected file ranges, search code, write files, and apply patches.
+* **Command-line orchestration**: Use the `BC` client to submit Gemini tasks, attach files, track execution, cancel tasks, and retrieve generated artifacts.
+* **Background process support**: Start and monitor long-running terminal processes.
+
+## Platform support and current limitations
+
+The browser extension contains adapters/content-script matches for ChatGPT, Gemini, Claude, and Hugging Face Chat. **The separate command channel used by `BC send` is currently implemented for Gemini Web only.** Other domains being listed in the extension does not mean that `BC send` can route commands to them.
+
+The current command channel uses one active Gemini browser tab and one WebSocket connection. Live end-to-end verification in an active browser session may still be required after installing or updating the extension.
 
 ---
 
-## How is this different from Claude Code / Cursor / Devin?
+## How it works
 
-Most autonomous coding tools (like Claude Code, Cursor, or Devin) are **API-based**. This means you must provide your own API keys, and you pay per token for every single file read, search, and edit. Over a long coding session, this can easily cost dollars per hour!
+Browse Code has two main components:
 
-**Browse Code is entirely different.** It operates purely via a Chrome Extension that injects agentic workflows directly into the native web UI of ChatGPT, Gemini, or Claude. 
+1. **Browse Code Server (`BCS`)** — a local Python/FastAPI service that exposes the configured workspace and terminal operations through an authenticated local API.
+2. **Browse Code browser extension** — adds agent tools to supported web chat pages. The Gemini command channel also connects the active Gemini tab to the server over WebSocket.
 
-**This means you don't need ANY API keys!** It hijacks your existing free or Plus subscription and turns the standard web chat into a fully integrated, local execution environment for free.
+The command-line client, **`BC`**, communicates with the same local API. It does not create a second browser extension or a separate Gemini session.
 
----
+## How is this different from API-based coding agents?
 
-## How It Works
-
-Browse Code consists of two tightly integrated components:
-
-1. **A Local Python Server** (`BCS`): Exposes your file system and terminal to the AI via a local API. `BC` is the command-line client.
-2. **A Chrome Extension**: Injects agent capabilities and tools into the AI chat interface.
+Many coding agents communicate with model-provider APIs and require separate API keys and usage billing. Browse Code instead connects a browser-based AI session to a local execution service. You do not need a separate model-provider API key for the Browse Code bridge, but you still need access to the relevant AI web application and must comply with its account and subscription requirements.
 
 ---
 
-## Quick Setup
+## Quick setup
 
-### Step 1: Install the Package
+### Step 1: Get the project
+
+Clone this repository and enter the project directory:
+
 ```bash
-pip install browse-code
+git clone https://github.com/frs777/browse_code.git
+cd browse_code
 ```
 
-### Step 2: Run the CLI
-You can run the server from anywhere on your machine:
+### Step 2: Install the project
+
+Install the checked-out source in editable mode:
+
+```bash
+pip install -e .
+```
+
+The PyPI badge above refers to the published `browse-code` package version; it does not by itself indicate that every change in this fork has been published to PyPI.
+
+### Step 3: Start the server
+
+Run the CLI:
+
 ```bash
 BC
 ```
-> **Note**: If `BC` is not found, add your Python Scripts folder to PATH, or run directly via `python -m browse_code.cli`.
 
-### Step 3: First-Run Extension Setup (One-Time)
-On your very first run, `BC` will guide you through a simple Chrome extension setup:
-**For Chrome / Edge / Brave / Chromium:**
-1. It automatically extracts the extension to `~/.browse_code/extension_chrome/` and copies the path to your clipboard.
-2. It opens `chrome://extensions/` in your browser.
-3. Enable **Developer mode** (top-right), click **Load unpacked**, and paste the path.
+If `BC` is not found, ensure your Python Scripts directory is on PATH, or run:
 
-**For Firefox / LibreWolf / Waterfox:**
-1. Open `about:debugging` in your URL bar.
-2. Click **This Firefox** on the left menu.
-3. Click **Load Temporary Add-on...**
-4. Navigate to `~/.browse_code/extension_firefox/` and select the `manifest.json` file.
+```bash
+python -m browse_code.cli
+```
 
-Press Enter in your terminal. You're done!
+The local server listens on `127.0.0.1:5505` by default.
 
-### Step 4: Start Coding Autonomously
-1. Open any supported AI chat (ChatGPT, Gemini, Claude, or HuggingFace Chat).
-2. Click the **Browse Code Bridge** extension icon (the puzzle piece) in your browser toolbar.
-3. Paste the **Authentication Key** shown in your `BC` terminal into the extension popup.
-4. Set your desired workspace directory in the popup.
-5. Click **Initialize Agent in Chat**.
-6. Give the AI a task (e.g., *"Build a React Native app that syncs gallery photos"*) and watch it work entirely on its own!
+### Step 4: Load the browser extension
+
+On first run, `BC` prepares the extension files under `~/.browse_code/` and guides you through loading them.
+
+**Chrome / Edge / Brave / Chromium:**
+
+1. Open `chrome://extensions/`.
+2. Enable **Developer mode**.
+3. Choose **Load unpacked**.
+4. Select `~/.browse_code/extension_chrome/`.
+
+**Firefox / LibreWolf / Waterfox:**
+
+1. Open `about:debugging`.
+2. Select **This Firefox**.
+3. Choose **Load Temporary Add-on...**.
+4. Select the `manifest.json` file in `~/.browse_code/extension_firefox/`.
+
+### Step 5: Connect the extension
+
+1. Open Gemini Web for the current `BC send` command channel.
+2. Click the **Browse Code Bridge** extension icon in the browser toolbar.
+3. Enter the **Authentication Key** displayed by `BC`.
+4. Set the workspace directory in the extension popup.
+5. Save the settings and choose **Initialize Agent** or **Resume Session**.
+6. Keep the Gemini tab open while using the command channel.
+
+The extension also declares content-script support for other AI domains, but the `BC send` orchestration flow is currently Gemini-only.
 
 ---
 
 ## Sending prompts from the terminal
 
-After starting the local server with `BC` and initializing the existing Chrome extension in Gemini Web, you can send prompts from another terminal:
+After starting `BC` and initializing the extension in Gemini Web, send a prompt from another terminal:
 
 ```bash
 BC send "Summarize the current Gemini conversation"
@@ -105,24 +140,48 @@ BC artifacts list --task <task-id>
 BC artifacts download <artifact-id>
 ```
 
-`BC send` waits for the result by default. `--no-wait` returns the task ID immediately. `BC send --file` attaches existing documents or images to Gemini. A normal prompt such as `BC send "Generate an illustration of ..."` asks Gemini to create an image; detected output images are saved as task-linked artifacts. Use `BC artifacts list` and `BC artifacts download ID` to inspect and retrieve them. The command-line client uses the same local HTTP API as other clients; it does not create a second browser extension or a separate Gemini session. See [the full BC CLI usage guide](docs/BC-CLI.md), the [documentation index](docs/README.md), and run `BC --help` for quick examples.
+`BC send` waits for the result by default. `--no-wait` returns the task ID after the task is accepted. The repeatable `--file` option uploads existing documents or images for Gemini to attach to the conversation. A prompt asking Gemini to generate an image can produce task-linked artifacts; use `BC artifacts list` and `BC artifacts download ID` to inspect and retrieve them.
 
-## Core Capabilities
+Useful command groups:
 
-* **Directory Exploration (`view_dir`)**: The AI can map out your project structure.
-* **True Regex Search (`search_code`)**: Blazing fast codebase search using compiled Python regex.
-* **Surgical Reading (`read_lines`)**: Reads specific chunks of files to preserve LLM token context.
-* **Precise Editing (`replace` / `write`)**: Surgically replaces specific code blocks using start/end line bounds to eliminate hallucination, complete with beautiful inline terminal diffs!
-* **Terminal Execution (`terminal_run`)**: Runs synchronous shell commands with full stdout/stderr capture (e.g., `git commit`, `ls`).
-* **Background Processes (`terminal_bg`)**: Starts and monitors long-running dev servers or build scripts (e.g., `npm run dev`) asynchronously.
+* `BC send` — submit a prompt, optionally with files or in a new chat.
+* `BC status`, `BC wait`, `BC cancel` — inspect, wait for, or cancel a task.
+* `BC artifacts list`, `BC artifacts download` — list and retrieve generated artifacts.
+* `BC --help` — show command help.
+
+For full examples and options, see the [BC CLI guide](docs/BC-CLI.md), the [documentation index](docs/README.md), and the [API reference](API.md).
+
+## Managing the local server
+
+Server lifecycle management is separate from the `BC` API client. Use `BCS` to manage the user-level systemd service:
+
+```bash
+BCS start
+BCS stop
+BCS restart
+BCS status
+```
+
+`BC` remains the client for agent/API operations; `BCS` controls the local service.
+
+## Core tools
+
+* **Directory exploration (`view_dir`)**: list the workspace directory structure.
+* **File reading (`read`, `read_lines`)**: read text files or selected line ranges.
+* **Code search (`search_code`)**: search for literal text in project files. The current implementation is not a regular-expression search.
+* **File writing and patching (`write`, `patch`)**: create or overwrite files and apply targeted text replacements.
+* **Terminal execution (`terminal_run`)**: run shell commands and capture output.
+* **Background processes (`terminal_bg`, `terminal_logs`, `terminal_kill`, `cron_monitor`)**: start and monitor long-running processes.
+
+Terminal tools can execute commands with the permissions of the local user. Use a dedicated workspace and review commands carefully.
 
 ---
 
-## For Developers
+## For developers
 
-Want to contribute to Browse Code F (BCF)?
+To work on this fork:
 
-1. Clone this fork:
+1. Clone the repository:
    ```bash
    git clone https://github.com/frs777/browse_code.git
    cd browse_code
@@ -131,10 +190,24 @@ Want to contribute to Browse Code F (BCF)?
    ```bash
    pip install -e .
    ```
+3. Run the automated tests from the repository root:
+   ```bash
+   node --test tests/*.test.cjs
+   PYTHONPATH=. pytest -q
+   ```
 
-Contributions are always welcome! Feel free to open a Pull Request.
+Contributions are welcome. Please review the project documentation and open a Pull Request with a focused change.
 
----
+## Documentation
+
+* [BC CLI usage](docs/BC-CLI.md)
+* [API reference](API.md)
+* [Documentation index](docs/README.md)
+* [Changelog](CHANGELOG.md)
+* [Security policy](SECURITY.md)
+* [Contributing guide](CONTRIBUTING.md)
+* [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ## License
-Distributed under the MIT License.
+
+Distributed under the MIT License. See [LICENSE](LICENSE).

@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] - 2026-12-25
+## [v0.2.57+f] - 2026-12-26
 ### Changed
 - Renamed the local backend service identity to `BCS — Browse Code Server`; kept `BC` as the CLI name and retained `browse-code.service` as a compatibility alias.
 - Separated the local command wrappers: `BC` invokes the Browse Code API client, while `BCS start|stop|restart|status` controls only `bcs.service`. The previous `~/.local/bin/BC` service-management script was preserved as `~/.local/bin/BCS.legacy-backup` before installing the new commands.

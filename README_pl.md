@@ -6,9 +6,10 @@
 
 [English](README.md) | **Polski**
 
-[![BCF Version](https://img.shields.io/badge/BCF-v0.2.57%2Bf-blue)](https://github.com/frs777/browse_code)
+[![BCF Source Version](https://img.shields.io/badge/BCF-v0.2.57%2Bf-blue)](https://github.com/frs777/browse_code)
+[![PyPI](https://img.shields.io/pypi/v/bcf-bridge)](https://pypi.org/project/bcf-bridge/)
 [![Upstream PyPI Version](https://img.shields.io/badge/upstream-pypi%20v0.2.83-lightgrey)](https://pypi.org/project/browse-code/)
-[![Downloads](https://static.pepy.tech/badge/browse-code)](https://pepy.tech/project/browse-code)
+[![Upstream Downloads](https://static.pepy.tech/badge/browse-code)](https://pepy.tech/project/browse-code)
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://opensource.org/licenses/MIT)
 
@@ -62,13 +63,19 @@ cd browse_code
 
 ### Krok 2: Zainstaluj projekt
 
-Zainstaluj pobrane źródła w trybie edytowalnym:
+Zainstaluj opublikowany pakiet BCF z PyPI:
+
+~~~bash
+pip install bcf-bridge
+~~~
+
+Do prac programistycznych zainstaluj pobrane źródła w trybie edytowalnym:
 
 ~~~bash
 pip install -e .
 ~~~
 
-Odznaka PyPI powyżej odnosi się do opublikowanej wersji pakietu browse-code; sama w sobie nie oznacza, że każda zmiana z tego forka została opublikowana w PyPI.
+Pakiet `bcf-bridge` jest niezależną dystrybucją tego forka w PyPI. Odznaka upstream `browse-code` odnosi się do osobnego projektu bazowego.
 
 ### Krok 3: Uruchom serwer
 

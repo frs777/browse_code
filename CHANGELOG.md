@@ -3,6 +3,9 @@
 All notable changes to this project will be documented in this file.
 
 ## [v0.2.57+f] - 2026-12-26
+### Packaging
+- Prepared an independent PyPI distribution named `bcf-bridge` at public version `0.2.57`; the source/runtime fork identifier remains `0.2.57+f` because PyPI does not accept PEP 440 local version identifiers.
+
 ### Changed
 - Renamed the local backend service identity to `BCS — Browse Code Server`; kept `BC` as the CLI name and retained `browse-code.service` as a compatibility alias.
 - Separated the local command wrappers: `BC` invokes the Browse Code API client, while `BCS start|stop|restart|status` controls only `bcs.service`. The previous `~/.local/bin/BC` service-management script was preserved as `~/.local/bin/BCS.legacy-backup` before installing the new commands.

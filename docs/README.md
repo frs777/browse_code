@@ -2,7 +2,7 @@
 
 Ten katalog zawiera dokumentację kodu repozytorium forkowanego z
 [Dedeep007/browse_code](https://github.com/Dedeep007/browse_code).
-Wersja BCF: **0.2.57+f**. Wersja bazowego projektu (upstream): **0.2.83**.
+Wersja źródłowa BCF: **0.2.57+f**. Publiczna dystrybucja PyPI: **`bcf-bridge` 0.2.57**. Wersja bazowego projektu (upstream): **0.2.83**.
 BCF rozwija tę bazę, zachowując odrębną historię zmian.
 
 ## Punkt wejścia

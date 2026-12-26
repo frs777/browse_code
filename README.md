@@ -6,9 +6,10 @@
 
 **English** | [Polski](README_pl.md)
 
-[![BCF Version](https://img.shields.io/badge/BCF-v0.2.57%2Bf-blue)](https://github.com/frs777/browse_code)
+[![BCF Source Version](https://img.shields.io/badge/BCF-v0.2.57%2Bf-blue)](https://github.com/frs777/browse_code)
+[![PyPI](https://img.shields.io/pypi/v/bcf-bridge)](https://pypi.org/project/bcf-bridge/)
 [![Upstream PyPI Version](https://img.shields.io/badge/upstream-pypi%20v0.2.83-lightgrey)](https://pypi.org/project/browse-code/)
-[![Downloads](https://static.pepy.tech/badge/browse-code)](https://pepy.tech/project/browse-code)
+[![Upstream Downloads](https://static.pepy.tech/badge/browse-code)](https://pepy.tech/project/browse-code)
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://opensource.org/licenses/MIT)
 
@@ -66,13 +67,19 @@ cd browse_code
 
 ### Step 2: Install the project
 
-Install the checked-out source in editable mode:
+Install the published BCF package from PyPI:
+
+```bash
+pip install bcf-bridge
+```
+
+For development, install the checked-out source in editable mode:
 
 ```bash
 pip install -e .
 ```
 
-The PyPI badge above refers to the published `browse-code` package version; it does not by itself indicate that every change in this fork has been published to PyPI.
+The `bcf-bridge` distribution is the independent PyPI package for this fork. The upstream `browse-code` badge refers to the separate upstream project.
 
 ### Step 3: Start the server
 

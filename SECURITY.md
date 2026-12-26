@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Browse Code is actively developed. Security updates are applied to the latest minor version series. Please ensure you are running the latest version using `pip install --upgrade browse-code`.
+Browse Code is actively developed. Security updates are applied to the latest minor version series. Please ensure you are running the latest version using `pip install --upgrade bcf-bridge`.
 
 | Version | Supported          |
 | ------- | ------------------ |

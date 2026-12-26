@@ -14,14 +14,16 @@ document.addEventListener('DOMContentLoaded', () => {
             serverKeyInput.value = result.serverKey;
         }
         if (result.workspaceDir && result.serverKey) {
-            syncWithServer(result.workspaceDir, result.serverKey);
+            syncWithServer(result.workspaceDir, result.serverKey).catch(error => {
+                console.error("Workspace synchronization failed:", error.message);
+            });
         }
         if (result.injectN !== undefined && injectNInput) {
             injectNInput.value = result.injectN;
         }
     });
 
-    saveBtn.addEventListener('click', () => {
+    saveBtn.addEventListener('click', async () => {
         const path = dirInput.value.trim();
         const key = serverKeyInput.value.trim();
         let injectN = 10;
@@ -29,14 +31,40 @@ document.addEventListener('DOMContentLoaded', () => {
             const val = parseInt(injectNInput.value, 10);
             if (!isNaN(val)) injectN = val;
         }
-        
-        chrome.storage.local.set({ workspaceDir: path, injectN: injectN, serverKey: key }, () => {
-            saveBtn.textContent = "Saved!";
-            setTimeout(() => saveBtn.textContent = "Save Settings", 1500);
-            if (key) {
-                syncWithServer(path, key);
+
+        let localSaved = false;
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving...";
+        try {
+            await new Promise((resolve, reject) => {
+                chrome.storage.local.set({ workspaceDir: path, injectN: injectN, serverKey: key }, () => {
+                    if (chrome.runtime.lastError) {
+                        reject(new Error(chrome.runtime.lastError.message));
+                        return;
+                    }
+                    localSaved = true;
+                    resolve();
+                });
+            });
+
+            if (!key) {
+                saveBtn.textContent = "Saved locally — server key missing";
+                return;
             }
-        });
+
+            await syncWithServer(path, key);
+            saveBtn.textContent = "Saved & synced";
+        } catch (error) {
+            const detail = error && error.message ? error.message : "Unknown error";
+            saveBtn.textContent = localSaved
+                ? "Saved locally; sync failed: " + detail
+                : "Save failed: " + detail;
+        } finally {
+            saveBtn.disabled = false;
+            setTimeout(() => {
+                if (!saveBtn.disabled) saveBtn.textContent = "Save Settings";
+            }, 4000);
+        }
     });
 
     const handleAgentAction = (btn, action, loadingText, defaultText) => {
@@ -81,16 +109,33 @@ document.addEventListener('DOMContentLoaded', () => {
         resumeBtn.addEventListener('click', () => handleAgentAction(resumeBtn, 'RESUME_AGENT', 'Resuming...', 'Resume Session'));
     }
 
-    function syncWithServer(path, key) {
-        if (!path || !key) return;
-        fetch('http://localhost:5505/set-workspace', {
+    async function syncWithServer(path, key) {
+        if (!path) throw new Error("Workspace directory is required");
+        if (!key) throw new Error("Server key is missing");
+
+        const response = await fetch('http://localhost:5505/set-workspace', {
             method: 'POST',
-            headers: { 
+            headers: {
                 'Content-Type': 'application/json',
                 'X-Server-Key': key
             },
             body: JSON.stringify({ path: path })
-        }).catch(err => console.error("Bridge server not running"));
+        });
+
+        let data;
+        try {
+            data = await response.json();
+        } catch (error) {
+            throw new Error("Server returned an invalid workspace response");
+        }
+
+        if (!response.ok) {
+            throw new Error(data && data.detail ? data.detail : "Workspace sync failed (HTTP " + response.status + ")");
+        }
+        if (!data || data.status !== "success" || data.workspace !== path) {
+            throw new Error("Server did not confirm the requested workspace path");
+        }
+        return data;
     }
 
     function pollStatus() {

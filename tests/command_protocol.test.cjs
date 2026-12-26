@@ -165,3 +165,74 @@ test("confirms a multi-file attachment batch by names or per-file preview count"
         false
     );
 });
+
+
+test("finds Gemini's enabled Send button after the editor activates it", () => {
+    const disabledSend = {
+        getAttribute: name => name === "aria-label" ? "Wyślij" : null,
+        disabled: true
+    };
+    const enabledSend = {
+        getAttribute: name => name === "aria-label" ? "Wyślij" : null,
+        disabled: false,
+        getClientRects: () => [{}]
+    };
+    const microphone = {
+        getAttribute: name => name === "aria-label" ? "Dyktuj" : null,
+        disabled: false,
+        getClientRects: () => [{}]
+    };
+
+    assert.equal(typeof protocol.findGeminiSendButton, "function");
+    assert.equal(protocol.findGeminiSendButton([microphone, disabledSend, enabledSend]), enabledSend);
+});
+
+test("waits for Gemini's dynamic Send button instead of falling back immediately", async () => {
+    const sendButton = {
+        getAttribute: name => name === "aria-label" ? "Wyślij" : null,
+        disabled: false,
+        getClientRects: () => [{}]
+    };
+    let reads = 0;
+    const document = { querySelectorAll: () => ++reads < 3 ? [] : [sendButton] };
+
+    assert.equal(typeof protocol.waitForGeminiSendButton, "function");
+    const result = await protocol.waitForGeminiSendButton(document, async () => {}, 5, 0);
+
+    assert.equal(result, sendButton);
+    assert.equal(reads, 3);
+});
+
+test("recognizes the current Gemini composer exposed by its Polish accessible label", () => {
+    const editor = { getAttribute: name => name === "aria-label" ? "Wpisz prompta dla Gemini" : null };
+    let selector = "";
+    const document = {
+        querySelector: value => {
+            selector = value;
+            return editor;
+        }
+    };
+
+    assert.equal(typeof protocol.findGeminiComposer, "function");
+    assert.equal(protocol.findGeminiComposer(document), editor);
+    assert.match(selector, /Wpisz prompta dla Gemini/);
+});
+
+test("does not report Gemini submission while the prompt remains in the editor", () => {
+    assert.equal(typeof protocol.isGeminiSubmissionConfirmed, "function");
+    assert.equal(protocol.isGeminiSubmissionConfirmed({
+        remainingText: "Run the repository tests",
+        expectedText: "Run the repository tests",
+        generationActive: false
+    }), false);
+    assert.equal(protocol.isGeminiSubmissionConfirmed({
+        remainingText: "",
+        expectedText: "Run the repository tests",
+        generationActive: false
+    }), true);
+    assert.equal(protocol.isGeminiSubmissionConfirmed({
+        remainingText: "Run the repository tests",
+        expectedText: "Run the repository tests",
+        generationActive: true
+    }), true);
+});

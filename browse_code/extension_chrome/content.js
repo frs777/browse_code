@@ -167,8 +167,8 @@ function connectCommandSocket() {
 if (hostname === 'gemini.google.com' || hostname.endsWith('.gemini.google.com')) {
     PLATFORM = {
         name: "Gemini",
-        inputBox: 'rich-textarea div.ql-editor[contenteditable="true"][role="textbox"]',
-        sendBtn: 'button[aria-label="Wyślij wiadomość"], button[aria-label="Send message"], button[aria-label="Send"], button[mattooltip="Send message"], button[mattooltip="Send"]',
+        inputBox: COMMAND_PROTOCOL.GEMINI_COMPOSER_SELECTOR,
+        sendBtn: 'button[aria-label="Wyślij"], button[aria-label="Wyślij wiadomość"], button[aria-label="Send message"], button[aria-label="Send"], button[mattooltip="Send message"], button[mattooltip="Send"]',
         stopBtn: 'button[aria-label="Zatrzymaj generowanie"], button[aria-label="Zatrzymaj"], button[aria-label="Stop generating"], button[aria-label="Stop"], button[mattooltip="Zatrzymaj generowanie"], button[mattooltip="Stop generating"], button[mattooltip="Stop"]',
         responseContainer: 'message-content, model-response, .model-response-text'
     };
@@ -990,6 +990,7 @@ async function injectAndSend(promptText, options = {}) {
         return injectAndSendChatGPT(promptText);
     }
 
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     let inputBox = null;
     for (let i = 0; i < 30; i++) {
         inputBox = document.querySelector(PLATFORM.inputBox);
@@ -1046,6 +1047,50 @@ async function injectAndSend(promptText, options = {}) {
             inputBox.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
             inputBox.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
         }
+        return false;
+    }
+
+    if (PLATFORM.name === "Gemini") {
+        const sendButton = await COMMAND_PROTOCOL.waitForGeminiSendButton(
+            document,
+            sleep,
+            30,
+            200
+        );
+
+        if (sendButton) {
+            sendButton.click();
+        } else {
+            // One keyboard fallback only; never retry automatically if submission is ambiguous.
+            inputBox.dispatchEvent(new KeyboardEvent("keydown", {
+                bubbles: true,
+                cancelable: true,
+                key: "Enter",
+                code: "Enter"
+            }));
+            inputBox.dispatchEvent(new KeyboardEvent("keyup", {
+                bubbles: true,
+                cancelable: true,
+                key: "Enter",
+                code: "Enter"
+            }));
+        }
+
+        for (let attempt = 0; attempt < 40; attempt++) {
+            await sleep(250);
+            const currentInput = COMMAND_PROTOCOL.findGeminiComposer(document) || inputBox;
+            const currentText = currentInput.tagName === "INPUT" || currentInput.tagName === "TEXTAREA"
+                ? currentInput.value
+                : (currentInput.innerText || currentInput.textContent || "");
+            if (COMMAND_PROTOCOL.isGeminiSubmissionConfirmed({
+                remainingText: currentText,
+                generationActive: isGenerationActive()
+            })) {
+                return true;
+            }
+        }
+
+        console.error("Gemini prompt submission was not confirmed; the command will not be resent automatically.");
         return false;
     }
 

@@ -109,6 +109,46 @@
         return Number(previewCountDelta) >= Number(expectedCount);
     }
 
+    const GEMINI_COMPOSER_SELECTOR = [
+        '[aria-label="Wpisz prompta dla Gemini"]',
+        'rich-textarea div.ql-editor[contenteditable="true"][role="textbox"]',
+        '[contenteditable="true"][role="textbox"]'
+    ].join(", ");
+
+    function findGeminiComposer(documentRef) {
+        return documentRef.querySelector(GEMINI_COMPOSER_SELECTOR);
+    }
+
+    function findGeminiSendButton(buttons) {
+        return Array.from(buttons || []).find(button => {
+            const labels = [
+                button.getAttribute && button.getAttribute("aria-label"),
+                button.getAttribute && button.getAttribute("mattooltip"),
+                button.getAttribute && button.getAttribute("title"),
+                button.innerText,
+                button.textContent
+            ];
+            const label = labels.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+            const isSendControl = /\b(wyślij|send)\b/i.test(label);
+            const isVisible = typeof button.getClientRects !== "function" || button.getClientRects().length > 0;
+            return isSendControl && isVisible && !button.disabled &&
+                (!button.getAttribute || button.getAttribute("aria-disabled") !== "true");
+        }) || null;
+    }
+
+    async function waitForGeminiSendButton(documentRef, sleep, attempts = 20, intervalMs = 200) {
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            const button = findGeminiSendButton(documentRef.querySelectorAll("button"));
+            if (button) return button;
+            await sleep(intervalMs);
+        }
+        return null;
+    }
+
+    function isGeminiSubmissionConfirmed({ remainingText, generationActive }) {
+        return !String(remainingText || "").trim() || generationActive === true;
+    }
+
     function hasAttachmentBatchEvidence({ filenames = [], labels = [], previewCountDelta = 0 }) {
         const targets = filenames.map(name => String(name || "").toLowerCase()).filter(Boolean);
         if (!targets.length) return false;
@@ -129,7 +169,12 @@
         createEvent,
         findFileInput,
         hasAttachmentEvidence,
-        hasAttachmentBatchEvidence
+        hasAttachmentBatchEvidence,
+        GEMINI_COMPOSER_SELECTOR,
+        findGeminiComposer,
+        findGeminiSendButton,
+        waitForGeminiSendButton,
+        isGeminiSubmissionConfirmed
     };
 
     if (typeof module !== "undefined" && module.exports) {
